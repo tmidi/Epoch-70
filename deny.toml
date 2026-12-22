@@ -18,6 +18,8 @@ allow = [
 ignore = true
 
 [bans]
+# The AWS SDK tree carries upstream duplicates.
+multiple-versions = "allow"
 # The stack uses rustls only.
 deny = [
     { crate = "openssl-sys", reason = "the stack uses rustls only" },

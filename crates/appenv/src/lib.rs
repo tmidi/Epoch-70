@@ -49,13 +49,13 @@ pub enum EnvError {
     /// `APP_ENV` is not set.
     #[error("APP_ENV is not set; set it to `local`")]
     AppEnvMissing,
-    /// `APP_ENV` has a value other than `local`.
+    /// `APP_ENV` has a value other than `local`, or is not UTF-8.
     #[error("APP_ENV is not a known environment; the only one is `local`")]
     AppEnvUnknown,
     /// `AWS_ENDPOINT_URL` is not set.
     #[error("AWS_ENDPOINT_URL is not set; set it to the emulator's loopback address")]
     EndpointMissing,
-    /// The variable is not UTF-8 or does not parse as a URL.
+    /// The endpoint variable is not UTF-8 or does not parse as a URL.
     #[error("{var} is not a valid URL")]
     EndpointInvalid {
         /// Name of the refused variable.
@@ -118,6 +118,9 @@ fn checked_vars(
             continue;
         }
         let (Some(name), Some(value)) = (name.to_str(), value.to_str()) else {
+            if lossy == APP_ENV {
+                return Err(EnvError::AppEnvUnknown);
+            }
             return Err(EnvError::EndpointInvalid {
                 var: lossy.into_owned(),
             });
@@ -148,18 +151,29 @@ fn loopback_url(var: &str, value: &str) -> Result<Url, EnvError> {
     Ok(url)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     use super::*;
 
+    fn not_utf8(name: &str) -> [(OsString, OsString); 1] {
+        [(OsString::from(name), OsString::from_vec(vec![0xff]))]
+    }
+
     #[test]
-    fn a_checked_variable_that_is_not_utf8_is_refused() {
-        for name in ["APP_ENV", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"] {
-            let vars = [(OsString::from(name), OsString::from_vec(vec![0xff]))];
+    fn an_app_env_that_is_not_utf8_is_unknown() {
+        assert_eq!(
+            checked_vars(not_utf8("APP_ENV")),
+            Err(EnvError::AppEnvUnknown)
+        );
+    }
+
+    #[test]
+    fn an_endpoint_that_is_not_utf8_is_invalid() {
+        for name in ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"] {
             assert_eq!(
-                checked_vars(vars),
+                checked_vars(not_utf8(name)),
                 Err(EnvError::EndpointInvalid {
                     var: name.to_owned()
                 })
@@ -169,7 +183,6 @@ mod tests {
 
     #[test]
     fn other_variables_are_ignored() {
-        let vars = [(OsString::from("HOME"), OsString::from_vec(vec![0xff]))];
-        assert_eq!(checked_vars(vars), Ok(BTreeMap::new()));
+        assert_eq!(checked_vars(not_utf8("HOME")), Ok(BTreeMap::new()));
     }
 }

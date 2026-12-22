@@ -9,6 +9,8 @@ workspace = true
 
 [dependencies]
 aws-config.workspace = true
+aws-credential-types.workspace = true
+aws-types.workspace = true
 thiserror.workspace = true
 url.workspace = true
 

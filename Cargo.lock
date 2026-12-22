@@ -979,6 +979,8 @@ name = "patchfleet-appenv"
 version = "0.1.0"
 dependencies = [
  "aws-config",
+ "aws-credential-types",
+ "aws-types",
  "thiserror",
  "tokio",
  "url",
