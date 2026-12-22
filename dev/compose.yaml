@@ -1,0 +1,46 @@
+# The local stack. Start it with `just up`, which sets the variables used here.
+# Every port is published on 127.0.0.1 only.
+name: epoch70
+
+services:
+  postgres:
+    image: postgres:19
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_DB: patchfleet
+      # From dev/local.env. Only `up` needs it, so other commands may leave it empty.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+    volumes:
+      # PostgreSQL 18 and later keep data in a versioned directory below this one.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: the temporary server that runs during first-time setup only
+      # listens on the Unix socket and must not count as ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "patchfleet"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  emulator:
+    build: ./emulator
+    # The host user, so that the host can read the files the emulator writes.
+    user: "${HOST_UID:?run this through just}:${HOST_GID:?run this through just}"
+    environment:
+      # The same paths inside and outside, so the emulator's config file is correct on the host.
+      HOME: "${HOME}"
+    volumes:
+      - "${HOME}/.aws/emulator:${HOME}/.aws/emulator"
+    ports:
+      - "127.0.0.1:9297:9297"
+    command: ["-p", "9297", "--telemetry", "off"]
+    mem_limit: 2g
+    memswap_limit: 2g
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "--cacert", "${HOME}/.aws/emulator/9297/ca.pem", "https://127.0.0.1:9297/__admin/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres-data:
