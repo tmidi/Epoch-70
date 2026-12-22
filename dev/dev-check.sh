@@ -61,7 +61,7 @@ cleanup() {
     set +m
     wait "$pid"
     if [ -n "$created" ]; then
-        remove_app_containers || removed=
+        remove_containers $app_services || removed=
     fi
     if [ -z "$removed" ]; then
         echo "just dev-check: could not remove the containers: run \`$remove_hint\`" >&2
@@ -78,7 +78,7 @@ if [ -n "$own" ]; then
     existing=$(compose --profile "*" ps --all --services $app_services) || fail "cannot list the containers"
     [ -z "$existing" ] || fail "stop \`just dev\` first"
     created=yes
-    start_app_containers 1 || fail "could not start the containers"
+    start_containers 1 $app_services || fail "could not start the containers"
 else
     pass "checking the containers that are already running"
 fi
@@ -172,7 +172,7 @@ done
 
 if [ -n "$own" ]; then
     trap '' INT TERM HUP
-    remove_app_containers || fail "could not remove the containers: run \`$remove_hint\`"
+    remove_containers $app_services || fail "could not remove the containers: run \`$remove_hint\`"
     trap 'exit 1' INT TERM HUP
     created=
     pass "removed the four containers"

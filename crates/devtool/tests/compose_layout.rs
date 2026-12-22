@@ -449,6 +449,153 @@ fn the_web_container_gets_no_secrets() {
 }
 
 #[test]
+fn stackport_sees_only_the_local_emulator() {
+    let shell = [(
+        "STACKPORT_ENDPOINTS",
+        "aws=https://sqs.us-east-1.amazonaws.com",
+    )];
+    let config = resolved(&shell);
+    let stackport = service(&config, "stackport");
+    assert_eq!(stackport["profiles"], serde_json::json!(["ui"]));
+    assert_eq!(stackport["network_mode"], "service:emulator");
+    assert!(stackport.get("ports").is_none());
+    assert!(stackport.get("env_file").is_none(), "env_file");
+
+    // Exactly these variables: no other endpoint, no credentials, no proxy.
+    let mut expected = emulator_env();
+    let extra = [
+        ("HOME", home()),
+        ("STACKPORT_HOST", "0.0.0.0".to_owned()),
+        ("STACKPORT_PORT", "8080".to_owned()),
+        ("STACKPORT_DATA_DIR", "/tmp/stackport".to_owned()),
+        ("NO_PROXY", "127.0.0.1".to_owned()),
+        ("no_proxy", "127.0.0.1".to_owned()),
+    ];
+    expected.extend(extra.map(|(name, value)| (name.to_owned(), value)));
+    let environment: BTreeMap<String, String> = stackport["environment"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(environment, expected);
+    assert_eq!(
+        environment["AWS_ENDPOINT_URL"], "https://127.0.0.1:9297",
+        "the shell must not reach it"
+    );
+
+    let emulator_home = format!("{}/.aws/emulator", home());
+    let volumes = stackport["volumes"].as_array().unwrap();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0]["type"], "bind");
+    assert_eq!(volumes[0]["source"], emulator_home.as_str());
+    assert_eq!(volumes[0]["target"], emulator_home.as_str());
+    assert_eq!(volumes[0]["read_only"], true);
+    // What StackPort saves is gone with the container.
+    assert_eq!(stackport["tmpfs"], serde_json::json!(["/tmp"]));
+    assert!(!Path::new(&environment["STACKPORT_DATA_DIR"]).starts_with(&emulator_home));
+
+    assert_eq!(stackport["user"], "1000:1000");
+    assert_eq!(stackport["read_only"], true);
+    assert_eq!(stackport["cap_drop"], serde_json::json!(["ALL"]));
+    assert_eq!(
+        stackport["security_opt"],
+        serde_json::json!(["no-new-privileges:true"])
+    );
+}
+
+#[test]
+fn stackport_is_published_on_loopback_only() {
+    for (port, host_port) in [(None, "8080"), (Some("8090"), "8090")] {
+        let mut vars = vec![("PUBLISH_ADDR", "0.0.0.0")];
+        vars.extend(port.map(|port| ("STACKPORT_PORT", port)));
+        let config = resolved(&vars);
+        let ports: Vec<(&str, &str)> = service(&config, "emulator")["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|published| published["target"] == 8080)
+            .map(|published| {
+                (
+                    published["host_ip"].as_str().unwrap_or(""),
+                    published["published"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(ports, [("127.0.0.1", host_port)]);
+        // And by no other service.
+        assert_eq!(addresses_of(&published(&config), 8080), ["127.0.0.1"]);
+    }
+}
+
+#[test]
+fn the_stackport_image_installs_the_pinned_requirements() {
+    let dockerfile = read("dev/stackport/Dockerfile");
+    assert!(
+        dockerfile
+            .lines()
+            .any(|line| line.starts_with("FROM python:3.12-"))
+    );
+    assert!(
+        dockerfile.contains("pip install --no-cache-dir -r requirements.txt"),
+        "{dockerfile}"
+    );
+}
+
+#[test]
+fn a_bad_stackport_port_is_refused() {
+    let quoted = [
+        "",
+        "http",
+        "80",
+        "1023",
+        "65536",
+        "100000",
+        "08090",
+        " 8090",
+        "8090-8091",
+        "127.0.0.1:8090",
+        "3000",
+        "5173",
+        "5432",
+        "9297",
+    ]
+    .map(|value| format!("STACKPORT_PORT='{value}'\n"));
+    let mistyped = [
+        "STACKPORT_PORT= 8090\n",
+        "STACKPORT_PORT =8090\n",
+        "STACKPORT_PORT=8090 8091\n",
+        "STACKPORT_PORT=\n",
+        "STACKPORT_PORT\n",
+    ]
+    .map(str::to_owned);
+    for local_env in quoted.iter().chain(&mistyped) {
+        let output = source_compose_env("bad-port", local_env, &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted {local_env:?}");
+        assert_eq!(stderr.lines().count(), 1, "{local_env:?}: {stderr}");
+        assert!(stderr.contains("STACKPORT_PORT"), "{local_env:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "{local_env:?}");
+    }
+}
+
+#[test]
+fn a_good_stackport_port_is_accepted() {
+    for port in ["1024", "8090", "65535"] {
+        let set = settings("good-port", &format!("STACKPORT_PORT={port}\n"), &[]);
+        assert_eq!(set[1], port);
+    }
+    let set = settings(
+        "quoted-port",
+        "export STACKPORT_PORT=\"8090\" # 8080 is taken\n",
+        &[],
+    );
+    assert_eq!(set[1], "8090");
+    let set = settings("no-port", "# STACKPORT_PORT=8090\n", &[]);
+    assert_eq!(set[1], "8080");
+}
+
+#[test]
 fn the_web_image_uses_the_pinned_node() {
     let version = read("web/.nvmrc");
     let major = version.trim().split('.').next().unwrap();

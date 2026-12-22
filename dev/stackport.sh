@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # The body of `just ui` and `just ui-check`: StackPort, a web console for the
-# local emulator, installed into dev/.venv-stackport. Must work on Linux and
-# macOS (bash 3.2).
+# local emulator, as a container on the emulator's network. What it may see is
+# fixed in dev/compose.yaml, service `stackport`. Never stops or recreates
+# postgres or the emulator. Must work on Linux and macOS (bash 3.2).
 #
-#   dev/stackport.sh ui       serve on 127.0.0.1 until Ctrl+C
+#   dev/stackport.sh ui       serve on 127.0.0.1 until SIGINT, SIGTERM or SIGHUP,
+#                             then remove the container and exit 0
 #   dev/stackport.sh check    fail unless StackPort lists the seeded queue and bucket
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-. dev/port.sh
 
 case "${1:-}:$#" in
     ui:1) recipe="just ui" ;;
@@ -24,78 +25,40 @@ fail() {
     exit 1
 }
 
-# Drops what dev/emulator.env leaves in place and could send boto3 elsewhere.
-# AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE stay set, to the emulator's
-# files: without them boto3 reads the ones in ~/.aws.
-isolate_aws_env() {
-    local v
-    # A per-service endpoint takes precedence over AWS_ENDPOINT_URL.
-    for v in $(compgen -e); do
-        case $v in AWS_ENDPOINT_URL_*) unset "$v" ;; esac
-    done
-    # The first names a profile; the second makes boto3 ignore the endpoint.
-    unset AWS_DEFAULT_PROFILE AWS_IGNORE_CONFIGURED_ENDPOINT_URLS
-    # Other sources of credentials.
-    unset AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN \
-        AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI
-}
+# Until the container is this script's, there is nothing to remove.
+[ "$1" = check ] || trap 'exit 0' INT TERM HUP
 
-# Keeps StackPort's requests to the emulator off any proxy. Call it only after
-# `pip install`, which may need the proxy.
-isolate_proxy_env() {
-    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
-    export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
-}
-
+command -v docker >/dev/null 2>&1 || fail "docker is not installed or not on PATH"
 dev/preflight.sh emulator
-. dev/emulator.env
-isolate_aws_env
+. dev/compose-env.sh
+. dev/app-containers.sh
 
-# StackPort may only ever see the local emulator: no real AWS account.
-[ "${AWS_ENDPOINT_URL:-}" = https://127.0.0.1:9297 ] ||
-    fail "AWS_ENDPOINT_URL must be https://127.0.0.1:9297 after sourcing dev/emulator.env"
-# No other endpoints: none from the shell, none saved in ~/.stackport.
-unset STACKPORT_ENDPOINTS
-export STACKPORT_DATA_DIR=$PWD/dev/.stackport
+# Fails if another `just ui` runs.
+check_free() {
+    local running
+    running=$(running_services stackport) || fail "cannot list the containers"
+    [ -z "$running" ] ||
+        fail "the StackPort container is already running (another \`just ui\`?): stop it first, or run \`$(remove_hint_for stackport)\`"
+}
 
-if [ "$1" = ui ]; then
-    # In a subshell: StackPort needs nothing else from dev/local.env.
-    port=$(
-        unset STACKPORT_PORT
-        if [ -f dev/local.env ]; then . dev/local.env; fi
-        echo "${STACKPORT_PORT:-8080}"
-    )
-    if port_in_use "$port"; then
-        fail "port $port on 127.0.0.1 is already in use: stop what holds it, or set another STACKPORT_PORT in dev/local.env"
-    fi
-fi
-
-venv=dev/.venv-stackport
-# No working pip means no virtual environment, or a half-made one.
-if ! "$venv/bin/python" -m pip --version >/dev/null 2>&1; then
-    rm -rf "$venv"
-    # Python's own explanation runs to several lines; the one below replaces it.
-    if ! python3 -m venv "$venv" >/dev/null 2>&1; then
-        rm -rf "$venv"
-        fail "cannot create $venv: Python 3 with its venv module is required (Debian/Ubuntu: \`sudo apt install python3-venv\`)"
-    fi
-fi
-
-# Written after a successful install.
-installed=$venv/.requirements-installed
-if [ ! -f "$installed" ] || [ dev/stackport/requirements.txt -nt "$installed" ]; then
-    "$venv/bin/python" -m pip install -r dev/stackport/requirements.txt ||
-        fail "could not install dev/stackport/requirements.txt"
-    touch "$installed"
-fi
-isolate_proxy_env
+print_url() {
+    echo "StackPort: http://127.0.0.1:$STACKPORT_PORT"
+}
 
 if [ "$1" = ui ]; then
-    # StackPort has no login: loopback only, whatever the shell says.
-    export STACKPORT_HOST=127.0.0.1
-    export STACKPORT_PORT=$port
-    exec "$venv/bin/stackport"
+    # The port is the emulator container's, set when `just up` created it. A
+    # failure here means it publishes none.
+    published=$(compose port emulator 8080 2>/dev/null) || published=
+    [ "$published" = "127.0.0.1:$STACKPORT_PORT" ] ||
+        fail "the emulator container does not publish 127.0.0.1:$STACKPORT_PORT: run \`just up\` after changing STACKPORT_PORT"
+    check_free
+    compose --profile ui build stackport
+    # Again: another `just ui` may have started during the build.
+    check_free
+    run_in_foreground stackport print_url stackport
 fi
+
+compose --profile ui build stackport
 
 # True when the text holds <name> as a whole resource name, not as part of a
 # longer one such as <name>-dlq. <name> may hold letters, digits and hyphens.
@@ -108,7 +71,8 @@ lists_name() {
 # Fails unless `stackport list <service>` shows <name>.
 expect_listed() {
     local service=$1 name=$2 out
-    if ! out=$("$venv/bin/stackport" list "$service"); then
+    # -T: no terminal, so no colour codes.
+    if ! out=$(compose --profile ui run --rm --no-deps -T stackport stackport list "$service" </dev/null); then
         printf '%s\n' "$out"
         fail "\`stackport list $service\` failed"
     fi

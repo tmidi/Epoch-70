@@ -74,6 +74,9 @@ services:
       - "127.0.0.1:9297:9297"
       # The API's port: `api` shares this container's network.
       - "${PUBLISH_ADDR:-0.0.0.0}:3000:3000"
+      # StackPort's port, for the same reason. It has no login, so loopback only,
+      # whatever PUBLISH_ADDR says.
+      - "127.0.0.1:${STACKPORT_PORT:-8080}:8080"
     command: ["-p", "9297", "--telemetry", "off"]
     mem_limit: 2g
     memswap_limit: 2g
@@ -136,6 +139,49 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # StackPort, a web console for the emulator (`just ui`). It has no login and can
+  # change what the emulator holds; its port is published on `emulator`, above.
+  stackport:
+    profiles: ["ui"]
+    image: epoch70-stackport
+    pull_policy: never
+    build: ./stackport
+    command: ["stackport"]
+    # The emulator's network namespace, as for the services.
+    network_mode: "service:emulator"
+    # The host user: the emulator's credentials file is readable by it alone.
+    user: "${HOST_UID:?run this through just}:${HOST_GID:?run this through just}"
+    volumes:
+      - "${HOME}/.aws/emulator:${HOME}/.aws/emulator:ro"
+    environment:
+      <<: *emulator-env
+      # StackPort finds the emulator's keys and certificate below it.
+      HOME: "${HOME}"
+      # A published port cannot reach a loopback listener.
+      STACKPORT_HOST: 0.0.0.0
+      STACKPORT_PORT: "8080"
+      # On the tmpfs: saved endpoints are gone with the container.
+      STACKPORT_DATA_DIR: /tmp/stackport
+      # Keeps a proxy set in Docker's own configuration away from the emulator.
+      NO_PROXY: 127.0.0.1
+      no_proxy: 127.0.0.1
+    healthcheck:
+      # `just ui` shows the address once this passes. Only a connection: a request
+      # would be logged, every two seconds, into the output of `just ui`.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=4)"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      emulator:
+        condition: service_healthy
+        restart: true
 
 volumes:
   postgres-data:

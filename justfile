@@ -45,11 +45,13 @@ dev:
 dev-check:
     exec dev/dev-check.sh
 
-# Start StackPort, a web console for the emulator, on 127.0.0.1 until Ctrl+C.
+# Run StackPort, a web console for the emulator, as a container on 127.0.0.1 until Ctrl+C.
+# [continue]: without it, `just` fails after Ctrl+C even when the script exits 0.
+[continue("SIGHUP", "SIGINT")]
 ui:
     exec dev/stackport.sh ui
 
-# Check that StackPort lists the seeded queue and bucket.
+# Check that StackPort, run as a container, lists the seeded queue and bucket.
 ui-check:
     exec dev/stackport.sh check
 

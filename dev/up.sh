@@ -43,12 +43,17 @@ docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it runni
 # A port that answers is fine only if one of this project's containers publishes it.
 . dev/port.sh
 ours=$(docker ps --filter label=com.docker.compose.project=epoch70 --format '{{.Ports}}')
-for port in 5432 9297 3000; do
+for port in 5432 9297 3000 "$STACKPORT_PORT"; do
     if port_in_use "$port"; then
         case "$ours" in
             # Any host address: PUBLISH_ADDR may have changed since.
             *":$port->"*) ;;
-            *) fail "port $port on 127.0.0.1 is already in use by another program: stop it and run \`just up\` again" ;;
+            *)
+                remedy="stop it"
+                [ "$port" != "$STACKPORT_PORT" ] ||
+                    remedy="stop it or set another STACKPORT_PORT in dev/local.env,"
+                fail "port $port on 127.0.0.1 is already in use by another program: $remedy and run \`just up\` again"
+                ;;
         esac
     fi
 done
@@ -56,7 +61,10 @@ done
 # The emulator's container before `up`, running or not; empty the first time.
 emulator_before=$(compose ps --all --quiet emulator)
 
-compose up -d --build --wait
+# A failure is acted on below: `up` can replace the emulator and then fail, and a
+# second run would see nothing replaced.
+up_status=0
+compose up -d --build --wait || up_status=$?
 
 # The containers of the app and ui profiles share the emulator's network: a new
 # emulator cuts them off. Each belongs to a command in the foreground that
@@ -75,6 +83,9 @@ if [ -n "$emulator_before" ] && [ "$(compose ps --all --quiet emulator)" != "$em
         echo "just up: the emulator was replaced, so its app containers were removed: start \`just dev\` (or \`just ui\`) again"
     fi
 fi
+
+# Compose has printed why.
+[ "$up_status" -eq 0 ] || exit "$up_status"
 
 compose exec -T emulator aws-emulator -v
 
