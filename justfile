@@ -36,6 +36,14 @@ seed:
 dev:
     exec dev/dev.sh
 
+# Start StackPort, a web console for the emulator, on 127.0.0.1 until Ctrl+C.
+ui:
+    exec dev/stackport.sh ui
+
+# Check that StackPort lists the seeded queue and bucket.
+ui-check:
+    exec dev/stackport.sh check
+
 # Run every test, Rust and web, against the local stack.
 test:
     dev/test.sh

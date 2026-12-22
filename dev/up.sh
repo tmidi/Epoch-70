@@ -38,10 +38,10 @@ LOCAL_ENV
 fi
 
 # A port that answers is fine only if one of this project's containers publishes it.
-# Connecting from bash finds listeners of every user, on Linux and macOS alike.
+. dev/port.sh
 ours=$(docker ps --filter label=com.docker.compose.project=epoch70 --format '{{.Ports}}')
 for port in 5432 9297; do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+    if port_in_use "$port"; then
         case "$ours" in
             *"127.0.0.1:$port->"*) ;;
             *) fail "port $port on 127.0.0.1 is already in use by another program: stop it and run \`just up\` again" ;;
