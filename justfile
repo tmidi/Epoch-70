@@ -30,7 +30,7 @@ seed:
     set +a
     . dev/emulator.env
     dev/preflight.sh emulator
-    cargo run -p patchfleet-devtool -- seed
+    cargo run --locked -p patchfleet-devtool -- seed
 
 # Run the services and the web dev server until Ctrl+C.
 dev:
@@ -65,10 +65,11 @@ deny:
     cargo deny check
 
 # Run the tests that need no local services.
-# A crate that gains tests needing local services must be added to both lines.
+# A crate that gains tests needing local services must be added to the first two lines.
 test-unit:
-    cargo test --workspace --exclude patchfleet-db --exclude patchfleet-devtool
-    cargo test -p patchfleet-db -p patchfleet-devtool --lib --bins
+    cargo test --locked --workspace --exclude patchfleet-db --exclude patchfleet-devtool
+    cargo test --locked -p patchfleet-db -p patchfleet-devtool --lib --bins
+    cargo test --locked -p patchfleet-devtool --test refuses_non_loopback
 
 # Run the database tests against the local Postgres.
 test-db:
@@ -79,7 +80,7 @@ test-db:
     . dev/local.env
     set +a
     dev/preflight.sh postgres
-    cargo test -p patchfleet-db
+    cargo test --locked -p patchfleet-db
 
 # Run the devtool tests against the local emulator and Postgres.
 test-emulator:
@@ -92,4 +93,4 @@ test-emulator:
     . dev/emulator.env
     dev/preflight.sh emulator
     dev/preflight.sh postgres
-    cargo test -p patchfleet-devtool
+    cargo test --locked -p patchfleet-devtool

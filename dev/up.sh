@@ -60,5 +60,5 @@ set -a
 . dev/local.env
 set +a
 . dev/emulator.env
-cargo run -p patchfleet-devtool -- migrate
-cargo run -p patchfleet-devtool -- seed
+cargo run --locked -p patchfleet-devtool -- migrate
+cargo run --locked -p patchfleet-devtool -- seed
