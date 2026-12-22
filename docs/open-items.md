@@ -1,6 +1,6 @@
 # Open items
 
-Last updated: 2026-12-22, branch `milestone-1-environment`.
+Last updated: 2026-12-22, branch `main`.
 
 This file tracks what was not run, what waits on the owner, what was left
 unfixed, and the current state. Update it whenever an item opens or closes, and
@@ -52,9 +52,9 @@ again on a clean clone (see N10).
 
 ### Repository
 
-- Branch `milestone-1-environment`, based on `main`. `main` holds only the spec
-  and the plan.
-- No remote. Nothing is merged or pushed.
+- Branch `main` holds all the work: `milestone-1-environment` was merged into it
+  by fast-forward on 2026-12-22 at the owner's request, and then deleted.
+- No remote. Nothing is pushed.
 - The build records (rulings, reviews, check output) are in
   `.superpowers/sdd/2026-12-22-milestone-1-environment/progress.md` and
   `.superpowers/sdd/2026-12-22-local-containers-lan/progress.md`. They are
@@ -121,7 +121,7 @@ and seeded; the others only while their recipe runs.
 
 | ID | Decision | Notes |
 |---|---|---|
-| D1 | Keep the branch, or merge it into `main` | There is no remote, so a pull request is not possible yet. |
+| D1 | (closed 2026-12-22, see Closed) | |
 | D2 | Accept Milestone 1 and start Milestone 2 | Milestone 2 starts with a plan for review. |
 | D5 | Spec gaps found while writing the threat model | (a) A compromised API server could forge approvals. (b) It could enrol an attacker's host key (rule 4). (c) Key rotation (rule 15) does not recover from a stolen signing key. (d) Proposal: add a bucket-policy check to Milestone 8. See [the threat model](threat-model.md). |
 | D6 | `DATABASE_URL` is not covered by the start-up guard, and `sqlx` is built without TLS | Fine while the database is reachable on loopback only, which decision 0005 keeps. No service container has a `DATABASE_URL` yet; from a container the host will be `postgres`, over the Compose network. Must change before Milestone 8. |
@@ -247,3 +247,4 @@ again without the removals, and nobody retried the blocked command.
 | 2026-12-22 | N13 (in part): the emulator restarted while `just dev` runs | On `b74705d`, `docker restart` of the emulator of a throwaway stack: `just dev` exited 1 within a second with "the emulator was restarted or replaced: run `just up`, then `just dev` again" and removed its four containers; `just up` then exit 0 with five `created`; `just dev-check` ok. |
 | 2026-12-22 | The local database password printed once in a subagent's session output | The volume was deleted for the acceptance check and `dev/local.env` was regenerated, so the printed password is no longer in use. |
 | 2026-12-22 | N8: the dashboard from a second device | The owner opened the dashboard at the machine's network address from another device on the same network while `just dev` ran from the main checkout ("Works now"). An earlier attempt by the owner had failed while the acceptance check's copy of the stack was serving; that failure was not reproduced and its cause is not known. The API address was not reported separately. |
+| 2026-12-22 | D1: keep the branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` to `9badc23`; `just check` on `main` then exit 0 (85 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
