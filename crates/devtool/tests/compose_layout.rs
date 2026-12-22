@@ -1,5 +1,6 @@
-//! The resolved Compose file keeps the network and isolation rules, and
-//! `dev/compose-env.sh` takes its settings from `dev/local.env` only.
+//! The resolved Compose file keeps the network and isolation rules,
+//! `dev/compose-env.sh` takes its settings from `dev/local.env` only, and the
+//! checks the recipes make on Docker's answers decide as they should.
 //!
 //! Needs Docker with the Compose plugin, but no running container.
 
@@ -273,21 +274,45 @@ fn build_contexts_exclude_secrets() {
     }
 }
 
-/// Sources `dev/compose-env.sh` with `local_env` as the contents of local.env,
-/// then prints the settings. `name` keeps the tests' files apart.
-fn source_compose_env(name: &str, local_env: &str, vars: &[(&str, &str)]) -> Output {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.local.env"));
-    std::fs::write(&file, local_env).unwrap();
+/// A directory with a copy of the parts of `dev/` that the scripts need, so that
+/// a test can write `dev/local.env` and `dev/.env` without touching the
+/// checkout's. `name` keeps the tests' directories apart.
+fn scratch_checkout(name: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    std::fs::create_dir_all(root.join("dev")).unwrap();
+    for file in ["compose-env.sh", "compose.yaml"] {
+        std::fs::copy(
+            workspace().join("dev").join(file),
+            root.join("dev").join(file),
+        )
+        .unwrap();
+    }
+    root
+}
+
+/// Sources `dev/compose-env.sh` as the recipes do, in the checkout `root`, then
+/// prints the settings.
+fn load_settings(root: &Path, vars: &[(&str, &str)]) -> Output {
     clean("bash")
+        .current_dir(root)
         .args([
             "-c",
             "set -euo pipefail; . dev/compose-env.sh; \
              bash -c 'echo \"$PUBLISH_ADDR|$STACKPORT_PORT|$POSTGRES_PASSWORD|$HOST_UID|$HOST_GID\"'",
         ])
         .envs(vars.iter().copied())
-        .env("PATCHFLEET_LOCAL_ENV", &file)
         .output()
         .unwrap()
+}
+
+/// `load_settings` with `local_env` as the contents of `dev/local.env`.
+fn source_compose_env(name: &str, local_env: &str, vars: &[(&str, &str)]) -> Output {
+    let root = scratch_checkout(name);
+    std::fs::write(root.join("dev/local.env"), local_env).unwrap();
+    load_settings(&root, vars)
 }
 
 fn settings(name: &str, local_env: &str, vars: &[(&str, &str)]) -> Vec<String> {
@@ -369,7 +394,7 @@ fn a_missing_publish_addr_means_every_interface() {
 fn a_quoted_exported_and_commented_line_is_accepted() {
     let set = settings(
         "accepted",
-        "export PUBLISH_ADDR=\"127.0.0.1\" # not from the network\nPUBLISH_ADDR_OLD= x\n",
+        "export PUBLISH_ADDR=\"127.0.0.1\" # not from the network\nPUBLISH_ADDR_OLD= true\n",
         &[],
     );
     assert_eq!(set[0], "127.0.0.1");
@@ -377,8 +402,7 @@ fn a_quoted_exported_and_commented_line_is_accepted() {
 
 #[test]
 fn compose_variables_of_the_calling_shell_are_dropped() {
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compose-variables.local.env");
-    std::fs::write(&file, "").unwrap();
+    let root = scratch_checkout("compose-variables");
     let names = [
         "COMPOSE_PROJECT_NAME",
         "COMPOSE_PROFILES",
@@ -393,8 +417,8 @@ fn compose_variables_of_the_calling_shell_are_dropped() {
         names.join(" ")
     );
     let output = clean("bash")
+        .current_dir(&root)
         .args(["-c", &script])
-        .env("PATCHFLEET_LOCAL_ENV", &file)
         .env("COMPOSE_PROJECT_NAME", "other")
         .env("COMPOSE_PROFILES", "app")
         .env("COMPOSE_FILE", "/nonexistent.yaml")
@@ -658,4 +682,223 @@ fn the_web_image_uses_the_pinned_node() {
         dockerfile.lines().any(|line| line.starts_with(&from)),
         "no line starting with {from}"
     );
+}
+
+#[test]
+fn a_local_env_that_cannot_be_read_is_refused() {
+    let refused = |what: &str, root: &Path| -> String {
+        let output = load_settings(root, &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "accepted: {what}");
+        assert_eq!(stderr.lines().count(), 1, "{what}: {stderr}");
+        assert!(stderr.starts_with("dev/local.env: "), "{what}: {stderr}");
+        // Above all not 0.0.0.0, the default.
+        assert!(output.stdout.is_empty(), "{what}");
+        stderr
+    };
+    let root = scratch_checkout("unreadable");
+    let file = root.join("dev/local.env");
+    for (what, contents) in [
+        (
+            "an unterminated quote",
+            "NAME='value\nPUBLISH_ADDR=127.0.0.1\n",
+        ),
+        ("a syntax error", "if then\nPUBLISH_ADDR=127.0.0.1\n"),
+        (
+            "a failing last line",
+            "PUBLISH_ADDR=127.0.0.1\nNAME= no-such-command\n",
+        ),
+        (
+            "a failing line",
+            "NAME= no-such-command\nPUBLISH_ADDR=127.0.0.1\n",
+        ),
+        ("an early exit", "exit 0\nPUBLISH_ADDR=127.0.0.1\n"),
+        (
+            "a quote that swallows the line",
+            "NAME='value\nPUBLISH_ADDR=127.0.0.1\nOTHER=value'\n",
+        ),
+    ] {
+        std::fs::write(&file, contents).unwrap();
+        refused(what, &root);
+    }
+
+    std::fs::write(&file, "PUBLISH_ADDR=127.0.0.1\r\nSTACKPORT_PORT=8090\r\n").unwrap();
+    let stderr = refused("Windows line endings", &root);
+    assert!(stderr.contains("Windows line endings"), "{stderr}");
+    assert!(!stderr.contains('\r'), "{stderr:?}");
+
+    // Root can read any file.
+    if id("-u") != "0" {
+        std::fs::write(&file, "PUBLISH_ADDR=127.0.0.1\n").unwrap();
+        let status = clean("chmod").arg("000").arg(&file).status().unwrap();
+        assert!(status.success());
+        refused("no read permission", &root);
+    }
+}
+
+#[test]
+fn a_missing_local_env_means_the_defaults() {
+    // `just up` creates it; `just down` works without it.
+    let root = scratch_checkout("no-local-env");
+    let output = stdout_of(load_settings(&root, &[]));
+    assert!(output.starts_with("0.0.0.0|8080||"), "{output}");
+}
+
+#[test]
+fn no_variable_names_another_settings_file() {
+    let root = scratch_checkout("other-settings");
+    std::fs::write(root.join("dev/local.env"), "PUBLISH_ADDR=127.0.0.1\n").unwrap();
+    let other = root.join("other.env");
+    std::fs::write(&other, "PUBLISH_ADDR=0.0.0.0\n").unwrap();
+    let vars = [("PATCHFLEET_LOCAL_ENV", other.to_str().unwrap())];
+    let output = stdout_of(load_settings(&root, &vars));
+    assert!(output.starts_with("127.0.0.1|"), "{output}");
+}
+
+#[test]
+fn a_dot_env_file_does_not_configure_compose() {
+    let root = scratch_checkout("dot-env");
+    std::fs::write(
+        root.join("dev/.env"),
+        "COMPOSE_PROJECT_NAME=other\nCOMPOSE_PROFILES=app\n",
+    )
+    .unwrap();
+    let output = clean("bash")
+        .current_dir(&root)
+        .args([
+            "-c",
+            "set -euo pipefail; . dev/compose-env.sh; compose config --format json",
+        ])
+        .env("COMPOSE_DISABLE_ENV_FILE", "0")
+        .output()
+        .unwrap();
+    let config: Value = serde_json::from_str(&stdout_of(output)).unwrap();
+    assert_eq!(config["name"], "epoch70");
+    let names: Vec<&str> = services(&config).keys().map(String::as_str).collect();
+    assert_eq!(names, ["emulator", "postgres"]);
+}
+
+#[test]
+fn an_old_or_unknown_docker_engine_is_refused() {
+    let check = |version: &str| {
+        clean("bash")
+            .args(["dev/preflight.sh", "engine", version])
+            .output()
+            .unwrap()
+    };
+    for version in ["28.0.0", "28.5.2", "29.10.2", "29.0.0-rc.1", "28.1.1+1"] {
+        stdout_of(check(version));
+    }
+    for version in [
+        "27.5.1",
+        "20.10.24+dfsg1",
+        "9.0.0",
+        // It may have been built before the fix.
+        "28.0.0-rc.1",
+        "",
+        "garbage",
+        "28",
+        "28.garbage",
+    ] {
+        let output = check(version);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted {version:?}");
+        assert_eq!(stderr.lines().count(), 1, "{version:?}: {stderr}");
+        assert!(stderr.contains("28.0.0"), "{version:?}: {stderr}");
+    }
+}
+
+/// Runs `script` after sourcing `dev/app-containers.sh`, with `stubs` in place of
+/// `compose` and `docker`.
+fn with_stubs(stubs: &str, script: &str) -> Output {
+    clean("bash")
+        .args([
+            "-c",
+            &format!(
+                "set -euo pipefail; recipe='just dev'; \
+                 fail() {{ echo \"$recipe: $1\" >&2; exit 1; }}; \
+                 . dev/app-containers.sh; {stubs}\n{script}"
+            ),
+        ])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_port_published_elsewhere_is_noticed() {
+    let check = |compose: &str| {
+        let output = with_stubs(
+            &format!("compose() {{ [ \"$*\" = 'port emulator 3000' ] || exit 9; {compose}; }}"),
+            "check_published 3000 127.0.0.1:3000 PUBLISH_ADDR; echo passed",
+        );
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(
+        check("echo 127.0.0.1:3000"),
+        (true, "passed\n".to_owned(), String::new())
+    );
+    // A warning is not an address.
+    let (passed, _, _) = check("echo a warning >&2; echo 127.0.0.1:3000");
+    assert!(passed);
+    for elsewhere in [
+        "echo 0.0.0.0:3000",
+        "echo 'no port 3000/tcp for container epoch70-emulator-1: 9297/tcp' >&2; return 1",
+    ] {
+        let (passed, stdout, stderr) = check(elsewhere);
+        assert!(!passed && stdout.is_empty(), "{elsewhere}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("run `just up` after changing PUBLISH_ADDR"),
+            "{stderr}"
+        );
+    }
+    // Not the same thing: `just up` is not the remedy.
+    let (passed, stdout, stderr) =
+        check("echo 'failed to connect to the docker API' >&2; return 1");
+    assert!(!passed && stdout.is_empty());
+    assert!(
+        stderr.contains("failed to connect to the docker API"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("just up"), "{stderr}");
+}
+
+#[test]
+fn a_replaced_or_restarted_emulator_is_noticed() {
+    let replaced = |before: &str, after: &str| {
+        let script =
+            format!("if emulator_replaced '{before}' '{after}'; then echo yes; else echo no; fi");
+        stdout_of(with_stubs("", &script))
+    };
+    // There was none before: nothing can have been cut off.
+    assert_eq!(replaced("", "aaa 10:00"), "no\n");
+    assert_eq!(replaced("aaa 10:00", "aaa 10:00"), "no\n");
+    assert_eq!(replaced("aaa 10:00", "bbb 10:05"), "yes\n");
+    assert_eq!(replaced("aaa 10:00", "aaa 10:05"), "yes\n");
+    assert_eq!(replaced("aaa stopped", "aaa 10:05"), "yes\n");
+    assert_eq!(replaced("aaa 10:00", ""), "yes\n");
+}
+
+#[test]
+fn the_foreground_loop_notices_a_lost_emulator() {
+    let lost = |inspect: &str, ps: &str| {
+        let stubs = format!(
+            "docker() {{ case $1 in inspect) {inspect} ;; ps) {ps} ;; *) exit 9 ;; esac; }}"
+        );
+        stdout_of(with_stubs(
+            &stubs,
+            "if emulator_lost 'aaa 10:00'; then echo yes; else echo no; fi",
+        ))
+    };
+    assert_eq!(lost("echo 'aaa 10:00'", "exit 9"), "no\n");
+    assert_eq!(lost("echo 'aaa 10:05'", "exit 9"), "yes\n");
+    assert_eq!(lost("echo 'aaa stopped'", "exit 9"), "yes\n");
+    // Gone: a new container has another id.
+    assert_eq!(lost("return 1", "return 0"), "yes\n");
+    // Docker does not answer: not known, so try again.
+    assert_eq!(lost("return 1", "return 1"), "no\n");
 }

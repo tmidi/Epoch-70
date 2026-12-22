@@ -8,8 +8,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+recipe="just dev-check"
+
 fail() {
-    echo "just dev-check: $1" >&2
+    echo "$recipe: $1" >&2
     exit 1
 }
 
@@ -25,10 +27,44 @@ dev/preflight.sh emulator
 . dev/compose-env.sh
 . dev/app-containers.sh
 
+check_published 3000 "$PUBLISH_ADDR:3000" PUBLISH_ADDR
+
 # The name of the one-off containers of the refusal checks.
 one_off=epoch70-dev-check
 
+# Set once this script may have created the four.
+created=
+
+# In its own process group, as in remove_containers.
+remove_one_off() {
+    local pid
+    set -m
+    docker rm --force "$one_off" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    set +m
+    wait "$pid" || true
+}
+
 # Unquoted, here and below: one argument per service name.
+cleanup() {
+    local removed=yes
+    set +e
+    trap '' INT TERM HUP
+    remove_one_off
+    if [ -n "$created" ]; then
+        remove_containers $app_services || removed=
+    fi
+    if [ -z "$removed" ]; then
+        echo "$recipe: could not remove the containers: run \`$remove_hint\`" >&2
+        exit 1
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# One left by a killed run counts as a container of its service, below.
+remove_one_off
+
 existing=$(compose --profile "*" ps --all --services $app_services) || fail "cannot list the containers"
 running=$(compose --profile "*" ps --services --status running $app_services) ||
     fail "cannot list the containers"
@@ -40,36 +76,7 @@ else
     fail "only some of the app containers exist and run: stop \`just dev\` first, or run \`$remove_hint\`"
 fi
 
-emulator_started_at() {
-    local id
-    id=$(compose ps -q emulator) && [ -n "$id" ] &&
-        docker inspect --format '{{.State.StartedAt}}' "$id"
-}
-started_at=$(emulator_started_at) || fail "cannot read the emulator's start time"
-
-# Set once this script may have created the four.
-created=
-
-cleanup() {
-    local pid removed=yes
-    set +e
-    trap '' INT TERM HUP
-    # In its own process group, as in remove_app_containers.
-    set -m
-    docker rm --force "$one_off" </dev/null >/dev/null 2>&1 &
-    pid=$!
-    set +m
-    wait "$pid"
-    if [ -n "$created" ]; then
-        remove_containers $app_services || removed=
-    fi
-    if [ -z "$removed" ]; then
-        echo "just dev-check: could not remove the containers: run \`$remove_hint\`" >&2
-        exit 1
-    fi
-}
-trap cleanup EXIT
-trap 'exit 1' INT TERM HUP
+emulator=$(emulator_instance) || fail "cannot read the emulator's start time"
 
 if [ -n "$own" ]; then
     compose --profile "*" build api web
@@ -177,8 +184,8 @@ if [ -n "$own" ]; then
     created=
     pass "removed the four containers"
 fi
-now=$(emulator_started_at) || fail "cannot read the emulator's start time"
-[ "$now" = "$started_at" ] || fail "the emulator container was restarted"
+now=$(emulator_instance) || fail "cannot read the emulator's start time"
+[ "$now" = "$emulator" ] || fail "the emulator container was restarted or replaced"
 dev/preflight.sh emulator
 pass "the emulator was not restarted and answers"
 

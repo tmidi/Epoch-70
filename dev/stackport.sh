@@ -46,11 +46,7 @@ print_url() {
 }
 
 if [ "$1" = ui ]; then
-    # The port is the emulator container's, set when `just up` created it. A
-    # failure here means it publishes none.
-    published=$(compose port emulator 8080 2>/dev/null) || published=
-    [ "$published" = "127.0.0.1:$STACKPORT_PORT" ] ||
-        fail "the emulator container does not publish 127.0.0.1:$STACKPORT_PORT: run \`just up\` after changing STACKPORT_PORT"
+    check_published 8080 "127.0.0.1:$STACKPORT_PORT" STACKPORT_PORT
     check_free
     compose --profile ui build stackport
     # Again: another `just ui` may have started during the build.

@@ -5,8 +5,10 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+recipe="just up"
+
 fail() {
-    echo "just up: $1" >&2
+    echo "$recipe: $1" >&2
     exit 1
 }
 
@@ -35,10 +37,13 @@ LOCAL_ENV
     echo "Created dev/local.env"
 fi
 
-# Stops here on a bad PUBLISH_ADDR, before Docker runs.
+# Stops here on a dev/local.env it cannot use, before Docker runs.
 . dev/compose-env.sh
+. dev/app-containers.sh
 docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not installed"
 docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it running, and may you use it?"
+engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || engine=
+dev/preflight.sh engine "$engine"
 
 # A port that answers is fine only if one of this project's containers publishes it.
 . dev/port.sh
@@ -58,8 +63,11 @@ for port in 5432 9297 3000 "$STACKPORT_PORT"; do
     fi
 done
 
-# The emulator's container before `up`, running or not; empty the first time.
-emulator_before=$(compose ps --all --quiet emulator)
+# So that a default is seen: a misspelt name in dev/local.env sets nothing.
+echo "Publishing the API and dashboard on $PUBLISH_ADDR; StackPort on 127.0.0.1:$STACKPORT_PORT"
+
+# The emulator before `up`, running or not; empty the first time.
+emulator_before=$(emulator_instance)
 
 # A failure is acted on below: `up` can replace the emulator and then fail, and a
 # second run would see nothing replaced.
@@ -67,12 +75,12 @@ up_status=0
 compose up -d --build --wait || up_status=$?
 
 # The containers of the app and ui profiles share the emulator's network: a new
-# emulator cuts them off. Each belongs to a command in the foreground that
+# emulator, or the same container started again, cuts them off. Each belongs to a command in the foreground that
 # watches it (`just dev`, `just dev-check`, `just ui`), so they are removed, not
 # recreated behind its back.
 # --orphans=false: `ps` also lists containers of services since removed from the
 # file, and naming one fails.
-if [ -n "$emulator_before" ] && [ "$(compose ps --all --quiet emulator)" != "$emulator_before" ]; then
+if emulator_replaced "$emulator_before" "$(emulator_instance || true)"; then
     running=$(compose --profile "*" ps --services --status running --orphans=false)
     others=$(printf '%s\n' "$running" | grep -vxE 'emulator|postgres' || true)
     if [ -n "$others" ]; then
@@ -80,7 +88,7 @@ if [ -n "$emulator_before" ] && [ "$(compose ps --all --quiet emulator)" != "$em
         # same containers at this moment, which fails: then once more.
         compose --profile "*" rm --stop --force $others >/dev/null 2>&1 ||
             { sleep 2; compose --profile "*" rm --stop --force $others; }
-        echo "just up: the emulator was replaced, so its app containers were removed: start \`just dev\` (or \`just ui\`) again"
+        echo "just up: the emulator was replaced or restarted, so its app containers were removed: start \`just dev\` (or \`just ui\`) again"
     fi
 fi
 

@@ -5,33 +5,49 @@
 #   compose <docker compose arguments>
 #
 # Exports HOST_UID, HOST_GID, PUBLISH_ADDR, STACKPORT_PORT and POSTGRES_PASSWORD.
-# Compose prefers the shell's variables, so the last three are taken from
-# dev/local.env only, whatever the shell holds. Also unsets the shell's COMPOSE_*
-# variables that choose the project, the files or the profiles. Returns 1, with
-# one line on standard error, when PUBLISH_ADDR or STACKPORT_PORT is mistyped,
-# PUBLISH_ADDR is not an IPv4 address, or STACKPORT_PORT is not a free choice of
-# port: 1024 to 65535, and none of the stack's other ports.
-#
-# PATCHFLEET_LOCAL_ENV names another file to read instead of dev/local.env. It is
-# for the tests. (Not an argument: a sourced file without one sees the caller's.)
+# Compose prefers the shell's variables, so the last three are taken from the
+# local.env beside this file only, whatever the shell holds, and no variable can
+# name another file: the tests use a copy of this directory instead. Also unsets
+# the shell's COMPOSE_* variables that choose the project, the files or the
+# profiles. Returns 1, with one line on standard error, when
+#   - local.env exists but cannot be read, has Windows line endings, or a line of
+#     it fails: the settings after that line would silently be the defaults;
+#   - PUBLISH_ADDR or STACKPORT_PORT is mistyped, PUBLISH_ADDR is not an IPv4
+#     address, or STACKPORT_PORT is not a free choice of port: 1024 to 65535, and
+#     none of the stack's other ports.
+# Without a local.env the settings are the defaults: `just up` creates it.
 
 _compose_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-_compose_local_env=${PATCHFLEET_LOCAL_ENV:-$_compose_dir/local.env}
-
-# The value of <name> in the file, or <default> when the file does not set it.
-_compose_local_value() {
-    (
-        unset "$1"
-        # In a subshell: nothing else from the file reaches the caller.
-        if [ -f "$_compose_local_env" ]; then . "$_compose_local_env" >/dev/null; fi
-        printf '%s' "${!1-$2}"
-    )
-}
+_compose_local_env=$_compose_dir/local.env
 
 # From the list of Compose's pre-defined environment variables. With these set,
 # `down -v` could act on another project, and a plain `up` could start profiles.
 unset COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PATH_SEPARATOR \
     COMPOSE_ENV_FILES
+
+# Fails, with one line, unless the file is one that bash can read to its end.
+_compose_check_file() {
+    if [ ! -f "$_compose_local_env" ] || [ ! -r "$_compose_local_env" ]; then
+        echo "dev/local.env: cannot be read: check that it is a file and its permissions" >&2
+        return 1
+    fi
+    # Not `grep -q`, here and below: it can exit early and break a pipe under
+    # `pipefail`.
+    if LC_ALL=C grep $'\r$' "$_compose_local_env" >/dev/null; then
+        echo "dev/local.env: has Windows line endings (CRLF): save it with Unix ones (LF)" >&2
+        return 1
+    fi
+    # bash's own message could show a line that holds the password.
+    if ! "$BASH" -n "$_compose_local_env" 2>/dev/null; then
+        echo "dev/local.env: has a syntax error, such as a missing quote: run \`bash -n dev/local.env\` to see where" >&2
+        return 1
+    fi
+}
+
+# True when a line of the file names <name>, mistyped or not.
+_compose_names() {
+    grep -E "^[[:space:]]*(export[[:space:]]+)?$1([^A-Za-z0-9_]|\$)" "$_compose_local_env"
+}
 
 # Fails, with one line, on a line of the file that names <name> without being a
 # plain assignment of one value. Checked before the file is sourced: a line such
@@ -39,25 +55,56 @@ unset COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PATH_SEPARATOR 
 # runs `127.0.0.1` as a command.
 _compose_check_line() {
     local name=$1 what=$2
-    local named="^[[:space:]]*(export[[:space:]]+)?$name([^A-Za-z0-9_]|\$)"
     local assigned="^[[:space:]]*(export[[:space:]]+)?$name=('[^']*'|\"[^\"]*\"|[^[:space:]'\"]+)[[:space:]]*(#.*)?\$"
-    [ -f "$_compose_local_env" ] || return 0
-    # Not `grep -q`: it can exit early and break the pipe under `pipefail`.
-    if grep -E "$named" "$_compose_local_env" | grep -Ev "$assigned" >/dev/null; then
+    if _compose_names "$name" | grep -Ev "$assigned" >/dev/null; then
         echo "dev/local.env: write $name=<$what> with no spaces around \`=\` and nothing after the $what" >&2
         return 1
     fi
 }
 
-_compose_check_line PUBLISH_ADDR address || return 1
-_compose_check_line STACKPORT_PORT port || return 1
+# <default>, or nothing when a line of the file names <name>: if that line then
+# has no effect, for example inside a longer quoted value, the checks below must
+# refuse it and not see the default.
+_compose_default() {
+    _compose_names "$1" >/dev/null || printf '%s' "$2"
+}
+
+# Sources the file and prints the three settings, quoted for `eval`. In a bash of
+# its own: `-e` stops at the first line that fails, which a subshell inside a
+# condition would ignore, and nothing else from the file reaches the caller. What
+# the file prints is dropped: an error message could show the password.
+_compose_read_file() {
+    local settings
+    settings=$("$BASH" -euc '
+        unset PUBLISH_ADDR STACKPORT_PORT POSTGRES_PASSWORD
+        . "$1" >/dev/null
+        printf "PUBLISH_ADDR=%q STACKPORT_PORT=%q POSTGRES_PASSWORD=%q" \
+            "${PUBLISH_ADDR-$2}" "${STACKPORT_PORT-$3}" "${POSTGRES_PASSWORD-}"
+    ' bash "$_compose_local_env" "$1" "$2" 2>/dev/null) || settings=
+    # Empty also when the file itself exits.
+    if [ -z "$settings" ]; then
+        echo "dev/local.env: a line in it fails: run \`bash -eu dev/local.env\` to see which" >&2
+        return 1
+    fi
+    printf '%s' "$settings"
+}
 
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
 unset PUBLISH_ADDR STACKPORT_PORT POSTGRES_PASSWORD
-STACKPORT_PORT=$(_compose_local_value STACKPORT_PORT 8080)
-POSTGRES_PASSWORD=$(_compose_local_value POSTGRES_PASSWORD "")
-PUBLISH_ADDR=$(_compose_local_value PUBLISH_ADDR 0.0.0.0)
+PUBLISH_ADDR=0.0.0.0
+STACKPORT_PORT=8080
+POSTGRES_PASSWORD=
+# -L: a link that leads nowhere is not a missing file.
+if [ -e "$_compose_local_env" ] || [ -L "$_compose_local_env" ]; then
+    _compose_check_file || return 1
+    _compose_check_line PUBLISH_ADDR address || return 1
+    _compose_check_line STACKPORT_PORT port || return 1
+    _compose_settings=$(_compose_read_file "$(_compose_default PUBLISH_ADDR "$PUBLISH_ADDR")" \
+        "$(_compose_default STACKPORT_PORT "$STACKPORT_PORT")") || return 1
+    eval "$_compose_settings"
+    unset _compose_settings
+fi
 export HOST_UID HOST_GID PUBLISH_ADDR STACKPORT_PORT POSTGRES_PASSWORD
 
 # Four numbers from 0 to 255, without leading zeros.
@@ -80,5 +127,7 @@ fi
 
 _compose_yaml=$_compose_dir/compose.yaml
 compose() {
-    docker compose -f "$_compose_yaml" "$@"
+    # A `.env` beside the Compose file could set the COMPOSE_* variables unset
+    # above.
+    COMPOSE_DISABLE_ENV_FILE=1 docker compose -f "$_compose_yaml" "$@"
 }
