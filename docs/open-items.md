@@ -109,7 +109,7 @@ and seeded; the others only while their recipe runs.
 | N5 | The emulator health check when Docker injects proxy settings into containers | Not reproduced. The check uses `--noproxy '*'`. | Run `just up` on a machine whose Docker config sets a proxy |
 | N6 | The StackPort page in a browser | Only the API behind the page was queried. | Open `http://127.0.0.1:8090` while `just ui` runs |
 | N7 | The containers, the address lookup in `just dev` (`lan_address`, its `route` and `ipconfig` branch) and hot reload on macOS, with bash 3.2. Doubtful there: `env -0` in `compose_layout.rs`; `"${out##*$'\n'}"` in `dev/dev-check.sh`; noise from `ipconfig getifaddr ""` with no default route (`dev/dev.sh`); whether Docker Desktop binds `0.0.0.0:3000` and `:5173` on IPv6 too | No macOS machine | With N1, also run `just dev-check`, edit a web file while `just dev` runs, run `just dev` with no network, and `lsof -nP -iTCP -sTCP:LISTEN` |
-| N8 | The dashboard and the API from a second device | **Open problem (2026-12-22):** the owner could not open the dashboard at the machine's network address from another device on the same network. From the machine itself, and from a container on another Docker network, both ports answer 200 on that address; no host firewall is active (`ufw` disabled, no saved rules found). The cause is not known yet. | From the second device: `curl -v http://<address>:5173/` and `curl -v http://<address>:3000/healthz`, and what the browser shows |
+| N8 | (closed 2026-12-22, see Closed) | | |
 | N9 | `just up` replacing the emulator while `just ui` runs | Exercised live with `just dev` only; `just ui` uses the same code | Change `STACKPORT_PORT`, run `just up` while `just ui` runs |
 | N10 | (closed 2026-12-22, see Closed) | | |
 | N11 | Whether a host firewall filters ports 3000 and 5173 | Not verified on this machine. Docker's documentation says published ports bypass ufw and are accepted by firewalld (see the README) | From a second device, with the firewall as you intend to use it |
@@ -168,6 +168,7 @@ Each stands unless overturned. The cost is what it takes to undo.
 | L5 | `just up` removes the app and StackPort containers when it replaced the emulator, and never recreates them | `just dev` or `just ui` is started again by hand |
 | L7 | That removal also runs when `up` replaced the emulator and then failed | A few lines in `dev/up.sh` |
 | L8 | The `web` container has a network of its own | Milestone 2 must add a deliberate link if the dev server is to proxy the API |
+| L11 | `just up` refuses a Docker Engine older than 28, or one whose version it cannot read, instead of warning (see D15) | A developer on an older engine must upgrade Docker before `just up` works |
 
 R5, R9 and R14 were withdrawn or superseded. R16, R17, R18, L3 and L6 were
 about the order of work and have no lasting effect. R ids are from Milestone 1,
@@ -182,6 +183,10 @@ subagent. It combined a dry run of `down` with a direct `compose up` that would
 have recreated the emulator outside `just up`. It was not retried. `just down`
 and `just reset` with the new profiles had not been run when this was written
 (N10).
+
+In the final fix wave it blocked a second one: a test script of a subagent that
+ran `rm` on its own scratch files. None of it ran; the subagent ran the tests
+again without the removals, and nobody retried the blocked command.
 
 ## Deferred and not fixed
 
@@ -207,7 +212,7 @@ and `just reset` with the new profiles had not been run when this was written
 | F18 | Nothing enforces that only `appenv` builds AWS configuration | Workspace lints | Start of Milestone 2, before a service gets an AWS client |
 | F19 | An endpoint refused for a username or an uppercase scheme is reported as "not a valid URL" | `crates/appenv/src/lib.rs` | Any time |
 | F21 | Unit tests use predictable temporary directory names | `crates/appenv` tests | Any time |
-| F23 | A bad `PUBLISH_ADDR` or `STACKPORT_PORT` also stops `just down` and `just reset` (with a one-line message) | `dev/compose-env.sh` | Any time |
+| F23 | A bad `PUBLISH_ADDR` or `STACKPORT_PORT`, or a `dev/local.env` that is unreadable, has Windows line endings or contains a failing line, also stops `just down` and `just reset` (with a one-line message) | `dev/compose-env.sh` | Any time |
 | F24 | If the dashboard never becomes healthy, `just dev` keeps following the container logs but prints no addresses | `dev/app-containers.sh` | Any time |
 | F25 | Concurrent runs of `just dev-check` share the name `epoch70-dev-check`, and a second run removes the container of the first (the wrong hint is fixed, see Closed) | `dev/dev-check.sh` | Any time |
 | F26 | When it starts its own containers, `dev-check` does not check that port 5173 is free on the host, so a Vite server there could answer instead (likely on macOS only) | `dev/dev-check.sh` | With N7 |
@@ -241,3 +246,4 @@ and `just reset` with the new profiles had not been run when this was written
 | 2026-12-22 | N10: `just down` and `just reset` with the `app` and `ui` profiles; the criteria on a clean clone | Final acceptance check on `b74705d`. `just down` while `just dev` ran: exit 0, no container of the project left (see F37 for the line `just dev` prints). `just reset` in the clean clone: exit 0, `applied 1 migration`, five `created`. The five criteria: see the table under State. |
 | 2026-12-22 | N13 (in part): the emulator restarted while `just dev` runs | On `b74705d`, `docker restart` of the emulator of a throwaway stack: `just dev` exited 1 within a second with "the emulator was restarted or replaced: run `just up`, then `just dev` again" and removed its four containers; `just up` then exit 0 with five `created`; `just dev-check` ok. |
 | 2026-12-22 | The local database password printed once in a subagent's session output | The volume was deleted for the acceptance check and `dev/local.env` was regenerated, so the printed password is no longer in use. |
+| 2026-12-22 | N8: the dashboard from a second device | The owner opened the dashboard at the machine's network address from another device on the same network while `just dev` ran from the main checkout ("Works now"). An earlier attempt by the owner had failed while the acceptance check's copy of the stack was serving; that failure was not reproduced and its cause is not known. The API address was not reported separately. |
