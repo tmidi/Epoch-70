@@ -80,7 +80,7 @@ deny:
 test-unit:
     cargo test --locked --workspace --exclude patchfleet-db --exclude patchfleet-devtool
     cargo test --locked -p patchfleet-db -p patchfleet-devtool --lib --bins
-    cargo test --locked -p patchfleet-devtool --test refuses_non_loopback
+    cargo test --locked -p patchfleet-devtool --test refuses_non_loopback --test dependency_rules
 
 # `just up` must have given the role patchfleet_app its password.
 # Run the database tests against the local Postgres.

@@ -25,11 +25,14 @@ aws-sdk-sqs = { version = "1.126.0", default-features = false }
 # Used by tests only, to send a request the way a service does.
 aws-sdk-sts = { version = "1.134.0", default-features = false }
 aws-types = { version = "1.8.0", default-features = false }
+# Strict base64url: the default engines refuse padding and stray bits.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # `ecdsa` verifies, `pkcs8` parses the public key that KMS returns.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }
 serde = { version = "1.0.230", default-features = false }
 serde_json = "1.0.157"
+sha2 = { version = "0.11.3", default-features = false }
 thiserror = "2.0.21"
 time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.55.0", default-features = false }
