@@ -136,6 +136,18 @@ fn postgres_and_the_emulator_stay_on_loopback() {
 }
 
 #[test]
+fn the_emulator_sends_no_telemetry() {
+    let config = resolved(&[]);
+    let command = service(&config, "emulator")["command"].as_array().unwrap();
+    assert!(
+        command
+            .windows(2)
+            .any(|pair| pair[0] == "--telemetry" && pair[1] == "off"),
+        "{command:?}"
+    );
+}
+
+#[test]
 fn services_reach_the_emulator_over_its_own_loopback() {
     let config = resolved(&[]);
     for name in SERVICES {
@@ -225,6 +237,9 @@ fn services_are_isolated_from_the_host() {
     for (name, service) in services(&config) {
         assert_ne!(service["network_mode"], "host", "{name}");
         assert_ne!(service["privileged"], true, "{name}");
+        for key in ["pid", "ipc", "cap_add", "devices"] {
+            assert!(service.get(key).is_none(), "{name}: {key}");
+        }
         for volume in service["volumes"].as_array().into_iter().flatten() {
             assert!(
                 !volume.to_string().contains("docker.sock"),
@@ -253,7 +268,7 @@ fn the_service_image_uses_the_pinned_toolchain() {
 #[test]
 fn build_contexts_exclude_secrets() {
     let ignored = read(".dockerignore");
-    for line in ["dev/local.env", "target/", ".git/"] {
+    for line in ["dev/local.env", "**/.env*", "target/", ".git/"] {
         assert!(ignored.lines().any(|l| l == line), "missing {line}");
     }
 }
@@ -601,24 +616,34 @@ fn the_web_container_shares_no_network_with_the_stack() {
     // would reach Postgres, and the emulator's namespace, where StackPort has no
     // login. It needs none of them: the browser calls the API itself.
     let config = resolved(&[]);
-    let networks = |name: &str| -> Vec<&str> {
-        let service = service(&config, name);
-        assert!(service.get("network_mode").is_none(), "{name}");
+    // The networks' real names: two keys can name the same network.
+    let networks = |service: &Value| -> Vec<String> {
         service["networks"]
             .as_object()
-            .unwrap_or_else(|| panic!("no networks: {name}"))
-            .keys()
-            .map(String::as_str)
+            .into_iter()
+            .flatten()
+            .map(|(key, _)| config["networks"][key]["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let web = networks("web");
-    assert!(!web.is_empty());
-    assert!(!web.contains(&"default"), "{web:?}");
-    for name in ["emulator", "postgres"] {
-        let others = networks(name);
+    let web = service(&config, "web");
+    assert!(web.get("network_mode").is_none());
+    assert_eq!(networks(web), ["epoch70_web"]);
+    for (name, service) in services(&config) {
+        if name == "web" {
+            continue;
+        }
+        assert_ne!(service["network_mode"], "service:web", "{name}");
+        let others = networks(service);
         assert!(
-            web.iter().all(|network| !others.contains(network)),
-            "{name}: {others:?}, web: {web:?}"
+            !others.iter().any(|network| network == "epoch70_web"),
+            "{name}: {others:?}"
+        );
+    }
+    for name in ["emulator", "postgres"] {
+        assert_eq!(
+            networks(service(&config, name)),
+            ["epoch70_default"],
+            "{name}"
         );
     }
 }

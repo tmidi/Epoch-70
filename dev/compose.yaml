@@ -134,11 +134,14 @@ services:
     # Not the default one, where Postgres and the emulator's namespace are.
     networks: [web]
     healthcheck:
-      # `just dev` shows the addresses once this passes.
+      # `just dev` shows the addresses once this passes. Each check starts a
+      # process: every two seconds until then, rarely afterwards.
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 2s
+      start_period: 60s
+      start_interval: 2s
+      interval: 30s
       timeout: 5s
-      retries: 30
+      retries: 3
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -170,12 +173,14 @@ services:
       NO_PROXY: 127.0.0.1
       no_proxy: 127.0.0.1
     healthcheck:
-      # `just ui` shows the address once this passes. Only a connection: a request
-      # would be logged, every two seconds, into the output of `just ui`.
+      # `just ui` shows the address once this passes; as for `web`. Only a
+      # connection: a request would be logged into the output of `just ui`.
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), timeout=4)"]
-      interval: 2s
+      start_period: 60s
+      start_interval: 2s
+      interval: 30s
       timeout: 5s
-      retries: 30
+      retries: 3
     tmpfs:
       - /tmp
     read_only: true

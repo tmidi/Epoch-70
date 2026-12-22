@@ -2,6 +2,7 @@
 .git/
 target/
 dev/local.env
+**/.env*
 dev/.venv-stackport/
 dev/.stackport/
 web/node_modules/
