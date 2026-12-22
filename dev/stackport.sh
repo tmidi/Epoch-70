@@ -24,8 +24,22 @@ fail() {
     exit 1
 }
 
+# Drops what dev/emulator.env leaves in place and could send boto3 elsewhere.
+# AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE stay set, to the emulator's
+# files: without them boto3 reads the ones in ~/.aws.
+isolate_aws_env() {
+    local v
+    # A per-service endpoint takes precedence over AWS_ENDPOINT_URL.
+    for v in $(compgen -e); do
+        case $v in AWS_ENDPOINT_URL_*) unset "$v" ;; esac
+    done
+    # The first names a profile; the second makes boto3 ignore the endpoint.
+    unset AWS_DEFAULT_PROFILE AWS_IGNORE_CONFIGURED_ENDPOINT_URLS
+}
+
 dev/preflight.sh emulator
 . dev/emulator.env
+isolate_aws_env
 
 # StackPort may only ever see the local emulator: no real AWS account.
 [ "${AWS_ENDPOINT_URL:-}" = https://127.0.0.1:9297 ] ||
@@ -83,7 +97,10 @@ lists_name() {
 # Fails unless `stackport list <service>` shows <name>.
 expect_listed() {
     local service=$1 name=$2 out
-    out=$("$venv/bin/stackport" list "$service") || fail "\`stackport list $service\` failed"
+    if ! out=$("$venv/bin/stackport" list "$service"); then
+        printf '%s\n' "$out"
+        fail "\`stackport list $service\` failed"
+    fi
     printf '%s\n' "$out"
     lists_name "$out" "$name" ||
         fail "\`stackport list $service\` does not show $name: run \`just seed\`"
