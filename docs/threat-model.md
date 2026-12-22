@@ -126,13 +126,16 @@ read the audit log for the whole period.
 
 This includes taking over `signer` or its right to use the key.
 
-**The attacker can** sign jobs for any host of that tenant. They also need a way
-to deliver them: control of the API, or of the agent user on a host (rule 14).
+**The attacker can** sign jobs. A single stolen key reaches only the hosts of its
+tenant. Control of `signer`, or of its permission to use the keys, reaches the
+hosts of every tenant whose key it can use (rule 13). They also need a way to
+deliver the jobs: control of the API, or of the agent user on a host (rule 14).
 They can sign a new tenant key that hosts will accept (rule 15) and so lock out
 the real owner.
 
-**Limits.** There will be one key per tenant, so other tenants' hosts will not
-accept these jobs. Actions will stay closed and validated (rules 11, 12). The
+**Limits.** There will be one key per tenant, so a single stolen key will be
+limited to that tenant. This will not limit someone who controls `signer` or its
+key permission. Actions will stay closed and validated (rules 11, 12). The
 helper's expiry and job ID checks (rules 8, 10) will not stop an attacker who
 can sign new jobs.
 
@@ -140,11 +143,11 @@ can sign new jobs.
 usage logs could show unexpected signing; the spec does not yet require either
 check.
 
-**Recovery.** Stop `signer` and disable the key. Rotation under rule 15 could not
-be trusted, because the attacker would hold the old key too. Put a new public key on
-each host by another route, for example by re-enrolling it, and check the hosts
-for unwanted changes. The spec requires a written incident plan for this before
-any customer uses the product.
+**Recovery.** Stop `signer` and disable every affected key. Rotation under rule
+15 could not be trusted, because the attacker could use the old key too. Put a
+new public key on each affected host by another route, for example by
+re-enrolling it, and check those hosts for unwanted changes. The spec requires a
+written incident plan for this before any customer uses the product.
 
 ## Known limit: forged approvals
 
@@ -155,8 +158,8 @@ key.
 
 ## What local testing cannot show
 
-The emulator does not enforce IAM, KMS key policies or S3 bucket policies as
-AWS does. No local test shows that only `signer` can sign, or that a bucket is
-closed. Milestone 8 has a criterion that the `api` role is denied `kms:Sign` and
-only `signer` is allowed. The spec has no check for bucket policies; we propose
-that the reviewer adds one.
+The emulator does not enforce IAM, KMS key policies or S3 bucket policies as AWS
+does. No local test shows that only `signer` can sign, or that a bucket is
+closed. Milestone 8 will have to show that the `api` role is denied `kms:Sign`
+and that only `signer` is allowed. The spec has no check for bucket policies; we
+propose that the reviewer adds one.
