@@ -28,15 +28,17 @@ aws-types = { version = "1.8.0", default-features = false }
 # `ecdsa` verifies, `pkcs8` parses the public key that KMS returns.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }
+serde = { version = "1.0.230", default-features = false }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
+time = { version = "0.3.55", default-features = false }
 tokio = { version = "1.55.0", default-features = false }
 # Used by tests only, to send one request to a router.
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 url = "2.5.9"
-uuid = { version = "1.29.3", default-features = false, features = ["v4"] }
+uuid = { version = "1.29.3", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

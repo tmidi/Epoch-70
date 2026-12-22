@@ -1,7 +1,24 @@
 //! Migrations, tenant-scoped transactions and queries. Filled from Milestone 1.
 
+pub mod audit;
+pub mod hosts;
+mod ids;
+pub mod provision;
+pub mod sessions;
+mod tenant;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tokens;
+mod users;
+
+pub use audit::{Actor, AuditRow};
+pub use hosts::{EnrollError, Enrolled, HostAuth, HostStatus, NewHost, NonceOutcome};
+pub use ids::{AuditId, HostId, SessionId, SigningKeyId, TenantId, TokenId, UserId};
+pub use provision::{Provisioner, SigningKey};
+pub use sessions::SessionInfo;
+pub use tenant::{Db, Page, Paged, RevokeOutcome, TenantTx};
+pub use tokens::TokenRow;
+pub use users::{LoginUser, Role, ThrottleOutcome, UnknownRole};
 
 use std::str::FromStr;
 
@@ -15,6 +32,12 @@ static MIGRATOR: Migrator = sqlx::migrate!();
 /// The table in which `sqlx` records the applied migrations (its default name).
 const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
+/// The variable that holds the owner's URL.
+const OWNER_URL: &str = "DATABASE_URL";
+
+/// The variable that holds the URL the services use.
+const APP_URL: &str = "APP_DATABASE_URL";
+
 /// SQLSTATE `invalid_password`.
 const INVALID_PASSWORD: &str = "28P01";
 
@@ -24,13 +47,14 @@ const APP_ROLE_LOCK: i64 = 0x7066_5f61_7070_0000;
 /// Why a database operation failed.
 ///
 /// No variant holds the database URL or the password, so an error is safe to log.
+/// The first two name the environment variable that the URL comes from.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     // The parser's message is dropped: it may quote parts of the URL.
-    #[error("DATABASE_URL is not a valid PostgreSQL URL")]
-    InvalidUrl,
-    #[error("the password in DATABASE_URL was rejected by the server")]
-    PasswordRejected,
+    #[error("{0} is not a valid PostgreSQL URL")]
+    InvalidUrl(&'static str),
+    #[error("the password in {0} was rejected by the server")]
+    PasswordRejected(&'static str),
     #[error("cannot connect to the database: {0}")]
     Connect(String),
     #[error("migration failed: {0}")]
@@ -39,15 +63,24 @@ pub enum DbError {
     UnsuitablePassword,
     #[error("cannot set the password of patchfleet_app: {0}")]
     SetPassword(String),
+    #[error(
+        "the database role is a superuser, bypasses row-level security or owns the tables: \
+         services connect as patchfleet_app"
+    )]
+    PrivilegedRole,
+    #[error("invalid argument: {0}")]
+    InvalidArgument(&'static str),
+    #[error("database query failed: {0}")]
+    Query(String),
 }
 
 /// Applies the migrations that the database does not have yet and returns how
 /// many that were.
 pub async fn migrate(database_url: &str) -> Result<usize, DbError> {
-    let options = PgConnectOptions::from_str(database_url).map_err(|_| DbError::InvalidUrl)?;
+    let options = parse_url(database_url, OWNER_URL)?;
     let mut connection = PgConnection::connect_with(&options)
         .await
-        .map_err(connect_error)?;
+        .map_err(|error| connect_error(error, OWNER_URL))?;
     let applied = apply_pending(&mut connection)
         .await
         .map_err(|error| DbError::Migration(error.to_string()))?;
@@ -66,13 +99,12 @@ pub async fn set_app_role_password(owner_url: &str, password: &str) -> Result<()
     if !(32..=128).contains(&password.len()) || !password.bytes().all(is_hex) {
         return Err(DbError::UnsuitablePassword);
     }
-    let options = PgConnectOptions::from_str(owner_url)
-        .map_err(|_| DbError::InvalidUrl)?
+    let options = parse_url(owner_url, OWNER_URL)?
         // Or `sqlx` would log the statement, password included.
         .disable_statement_logging();
     let mut connection = PgConnection::connect_with(&options)
         .await
-        .map_err(connect_error)?;
+        .map_err(|error| connect_error(error, OWNER_URL))?;
     alter_app_role(&mut connection, password)
         .await
         .map_err(|error| DbError::SetPassword(error.to_string()))?;
@@ -121,10 +153,21 @@ async fn apply_pending(
     Ok(after - before)
 }
 
-fn connect_error(error: sqlx::Error) -> DbError {
+fn parse_url(url: &str, variable: &'static str) -> Result<PgConnectOptions, DbError> {
+    PgConnectOptions::from_str(url).map_err(|_| DbError::InvalidUrl(variable))
+}
+
+/// The server's message names constraints and columns. The values are in its
+/// detail, which is dropped. (A failed cast would quote its text in the message:
+/// bind typed values instead.)
+fn query_error(error: sqlx::Error) -> DbError {
+    DbError::Query(error.to_string())
+}
+
+fn connect_error(error: sqlx::Error, variable: &'static str) -> DbError {
     match &error {
         sqlx::Error::Database(server) if server.code().as_deref() == Some(INVALID_PASSWORD) => {
-            DbError::PasswordRejected
+            DbError::PasswordRejected(variable)
         }
         _ => DbError::Connect(error.to_string()),
     }

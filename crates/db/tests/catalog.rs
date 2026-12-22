@@ -176,6 +176,63 @@ async fn the_app_role_has_exactly_these_table_grants() {
     );
 }
 
+/// The migration gives patchfleet_definer CREATE for a moment.
+#[tokio::test]
+async fn neither_role_may_create_in_the_schema() {
+    for role in ["patchfleet_app", "patchfleet_definer"] {
+        let may_create: bool =
+            sqlx::query_scalar("SELECT has_schema_privilege($1, 'public', 'CREATE')")
+                .bind(role)
+                .fetch_one(&mut owner().await)
+                .await
+                .unwrap();
+        assert!(!may_create, "{role} may create objects in public");
+    }
+}
+
+/// What the SECURITY DEFINER functions touch, and nothing else.
+#[tokio::test]
+async fn the_definer_role_has_exactly_these_grants() {
+    // `table privilege`, with the columns when it is not for the whole table.
+    let grants: Vec<String> = sqlx::query_scalar(
+        "SELECT line COLLATE \"C\" FROM (
+           SELECT c.relname || ' ' || g.privilege_type AS line
+           FROM pg_class c, aclexplode(c.relacl) g
+           WHERE c.relnamespace = 'public'::regnamespace
+             AND g.grantee = 'patchfleet_definer'::regrole
+           UNION ALL
+           SELECT c.relname || ' ' || g.privilege_type || '('
+                  || string_agg(a.attname::text, ',' ORDER BY a.attname::text COLLATE \"C\") || ')'
+           FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid, aclexplode(a.attacl) g
+           WHERE c.relnamespace = 'public'::regnamespace
+             AND g.grantee = 'patchfleet_definer'::regrole
+           GROUP BY c.relname, g.privilege_type
+         ) lines (line) ORDER BY 1",
+    )
+    .fetch_all(&mut owner().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        grants,
+        [
+            "audit_log INSERT(action,actor_id,actor_type,details,target_id,target_type,tenant_id)",
+            "enrollment_tokens SELECT(expires_at,id,max_uses,revoked_at,tenant_id,token_hash,use_count)",
+            "enrollment_tokens UPDATE(use_count)",
+            "hosts INSERT(architecture,enrolled_with,hostname,os_id,os_version,public_key,tenant_id)",
+            "hosts SELECT(id,public_key,status,tenant_id)",
+            "login_throttle DELETE",
+            "login_throttle INSERT",
+            "login_throttle SELECT",
+            "login_throttle UPDATE",
+            "memberships SELECT(role,tenant_id,user_id)",
+            "sessions SELECT(expires_at,id,tenant_id,token_hash,user_id)",
+            "tenant_signing_keys SELECT(id,public_key,status,tenant_id)",
+            "tenants SELECT(id,name,status)",
+            "users SELECT(email,id,password_hash)",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn the_app_role_cannot_change_the_audit_log() {
     let tenant = create_tenant(&mut owner().await).await;

@@ -48,7 +48,7 @@ fn migrate() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
-            if matches!(error, DbError::PasswordRejected) {
+            if matches!(error, DbError::PasswordRejected(_)) {
                 eprintln!("if dev/local.env was recreated, run 'just reset'");
             }
             ExitCode::FAILURE

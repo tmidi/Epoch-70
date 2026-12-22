@@ -40,8 +40,9 @@ async fn migrate_twice_applies_once() -> Result<(), Box<dyn Error>> {
     let Ok(server_url) = std::env::var("DATABASE_URL") else {
         panic!("run 'just up' and use 'just test'");
     };
+    // Not `pf_test_`: a parallel test run drops idle databases of that name.
     let name = format!(
-        "pf_test_{}",
+        "pf_migrate_{}",
         &uuid::Uuid::new_v4().simple().to_string()[..8]
     );
     let Some((server, _database)) = server_url.rsplit_once('/') else {
@@ -64,7 +65,7 @@ async fn migrate_twice_applies_once() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         observed?,
         Observed {
-            first_run: 2,
+            first_run: 3,
             second_run: 0,
             public_can_create: false,
             public_can_use: false,
@@ -79,7 +80,10 @@ async fn a_rejected_password_is_reported_without_revealing_it() {
     let Err(error) = result else {
         panic!("a wrong password was accepted");
     };
-    assert!(matches!(error, DbError::PasswordRejected), "{error:?}");
+    assert!(
+        matches!(error, DbError::PasswordRejected("DATABASE_URL")),
+        "{error:?}"
+    );
     let shown = format!("{error}");
     let debugged = format!("{error:?}");
     assert!(
@@ -137,6 +141,20 @@ async fn the_app_role_password_can_be_set_at_the_same_time() -> Result<(), Box<d
     a.and(b).and(c).and(d)?;
     PgConnection::connect(&variable("APP_DATABASE_URL")).await?;
     Ok(())
+}
+
+/// `patchfleet_app` may not change its own `LOGIN`, so the call fails at the first
+/// statement, before the server sees the password.
+#[tokio::test]
+async fn a_refused_password_change_is_reported_without_revealing_it() {
+    let password = "0123456789abcdef".repeat(4);
+    let result = set_app_role_password(&variable("APP_DATABASE_URL"), &password).await;
+    let Err(error) = result else {
+        panic!("patchfleet_app changed its own role");
+    };
+    assert!(matches!(error, DbError::SetPassword(_)), "{error:?}");
+    let both = format!("{error} {error:?}");
+    assert!(!both.contains(&password), "{both}");
 }
 
 #[tokio::test]

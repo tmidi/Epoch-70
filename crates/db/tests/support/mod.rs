@@ -1,10 +1,18 @@
-//! What `catalog.rs` and `isolation.rs` share.
+//! What the test files share.
 
 // `allow-unwrap-in-tests` does not reach helper functions.
 #![allow(clippy::unwrap_used)]
+// Each test file uses a part of it.
+#![allow(dead_code)]
 
 use patchfleet_db::testing::TestDatabase;
-use sqlx::{Connection, PgConnection, Postgres, Transaction};
+use patchfleet_db::{
+    Actor, AuditRow, Db, NewHost, Page, Paged, Provisioner, Role, TenantId, TokenRow, UserId,
+    audit, tokens,
+};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Transaction};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
 
 /// SQLSTATE `insufficient_privilege`: a missing grant, or a row that a policy
 /// refuses. The message tells them apart.
@@ -91,4 +99,133 @@ pub fn refusal<T>(result: Result<T, sqlx::Error>, what: &str) -> (String, String
         Err(error) => panic!("{what}: {error}"),
         Ok(_) => panic!("{what}: was accepted"),
     }
+}
+
+/// A whole list, on one page.
+pub const ALL: Page = Page {
+    limit: 200,
+    after: None,
+};
+
+/// A connection pool of its own, as a service has.
+pub async fn db() -> Db {
+    Db::connect(TestDatabase::shared().app_url()).await.unwrap()
+}
+
+pub async fn provisioner() -> Provisioner {
+    Provisioner::connect(TestDatabase::shared().owner_url())
+        .await
+        .unwrap()
+}
+
+/// A tenant with a signing key and one admin.
+#[derive(Clone, Copy)]
+pub struct Tenant {
+    pub id: TenantId,
+    pub admin: UserId,
+}
+
+pub async fn new_tenant() -> Tenant {
+    let mut provisioner = provisioner().await;
+    let id = provisioner.create_tenant("test tenant").await.unwrap();
+    provisioner
+        .add_signing_key(id, id.0.as_bytes(), None)
+        .await
+        .unwrap();
+    let admin = new_user(&mut provisioner, id, Role::Admin).await;
+    Tenant { id, admin }
+}
+
+pub async fn new_user(provisioner: &mut Provisioner, tenant: TenantId, role: Role) -> UserId {
+    let email = format!("{}@test.example", Uuid::new_v4());
+    let user = provisioner
+        .create_user(tenant, &email, "not a hash")
+        .await
+        .unwrap();
+    provisioner
+        .add_membership(tenant, user, role)
+        .await
+        .unwrap();
+    user
+}
+
+/// Runs one statement as the owner with `tenant` set, and `$1` its ID.
+pub async fn as_owner(tenant: TenantId, statement: &str) -> u64 {
+    let mut owner = owner().await;
+    let mut tx = begin(&mut owner, &tenant.to_string()).await;
+    let changed = sqlx::query(AssertSqlSafe(statement.to_owned()))
+        .bind(tenant.0)
+        .execute(&mut *tx)
+        .await
+        .unwrap()
+        .rows_affected();
+    tx.commit().await.unwrap();
+    changed
+}
+
+/// Reads one number as the owner with `tenant` set, and `$1` its ID.
+pub async fn count(tenant: TenantId, query: &str) -> i64 {
+    let mut owner = owner().await;
+    let mut tx = begin(&mut owner, &tenant.to_string()).await;
+    sqlx::query_scalar(AssertSqlSafe(query.to_owned()))
+        .bind(tenant.0)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap()
+}
+
+pub async fn suspend(tenant: TenantId) {
+    let changed = as_owner(
+        tenant,
+        "UPDATE tenants SET status = 'suspended' WHERE id = $1",
+    )
+    .await;
+    assert_eq!(changed, 1);
+}
+
+/// 32 bytes that no other test uses.
+pub fn random_hash() -> [u8; 32] {
+    let mut hash = [0; 32];
+    hash[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    hash[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    hash
+}
+
+pub fn in_an_hour() -> OffsetDateTime {
+    OffsetDateTime::now_utc() + Duration::HOUR
+}
+
+pub async fn new_token(
+    db: &Db,
+    tenant: Tenant,
+    max_uses: u32,
+    expires_at: OffsetDateTime,
+) -> ([u8; 32], TokenRow) {
+    let hash = random_hash();
+    let mut tx = db.begin(tenant.id).await.unwrap();
+    let token = tokens::create(&mut tx, tenant.admin, &hash, max_uses, expires_at)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    (hash, token)
+}
+
+/// A host with a key that no other test uses.
+pub fn new_host() -> NewHost {
+    NewHost {
+        public_key: random_hash().to_vec(),
+        hostname: "web-1".to_owned(),
+        os_id: "debian".to_owned(),
+        os_version: "13".to_owned(),
+        architecture: "amd64".to_owned(),
+    }
+}
+
+pub async fn audit_page(db: &Db, tenant: TenantId, page: Page) -> Paged<AuditRow> {
+    let mut tx = db.begin(tenant).await.unwrap();
+    audit::list(&mut tx, page).await.unwrap()
+}
+
+pub fn user(tenant: Tenant) -> Actor {
+    Actor::User(tenant.admin)
 }
