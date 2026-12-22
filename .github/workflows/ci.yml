@@ -32,10 +32,9 @@ jobs:
         with:
           node-version-file: web/.nvmrc
 
-      # `just check` and web/.nvmrc do not exist yet: the web project is added
-      # later in Milestone 1, so this job fails until then.
       - name: Start the local stack
         run: just up
 
+      # Installs the web dependencies with `npm ci` first.
       - name: Run all checks
         run: just check

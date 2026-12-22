@@ -14,6 +14,7 @@ patchfleet-appenv = { path = "crates/appenv" }
 patchfleet-db = { path = "crates/db" }
 
 # Third-party crates.
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-credential-types = { version = "1.4.0", default-features = false }
 aws-smithy-http-client = { version = "1.6.1", default-features = false, features = ["rustls-aws-lc"] }
@@ -30,6 +31,10 @@ rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", default-features = false }
+# Used by tests only, to send one request to a router.
+tower = { version = "0.5.3", default-features = false, features = ["util"] }
+tracing = { version = "0.1.45", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", default-features = false, features = ["v4"] }
 

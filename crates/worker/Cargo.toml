@@ -9,3 +9,6 @@ workspace = true
 
 [dependencies]
 patchfleet-appenv.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
