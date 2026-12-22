@@ -2,7 +2,7 @@
 export HOST_UID := `id -u`
 export HOST_GID := `id -g`
 
-# Start Postgres and the AWS Emulator.
+# Start Postgres and the AWS Emulator, then migrate the database.
 up:
     dev/up.sh
 
@@ -32,3 +32,14 @@ deny:
 test-unit:
     cargo test --workspace --exclude patchfleet-db --exclude patchfleet-devtool
     cargo test -p patchfleet-db -p patchfleet-devtool --lib --bins
+
+# Run the database tests against the local Postgres.
+test-db:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    set -a
+    . dev/local.env
+    set +a
+    dev/preflight.sh postgres
+    cargo test -p patchfleet-db

@@ -9,3 +9,5 @@ workspace = true
 
 [dependencies]
 patchfleet-appenv.workspace = true
+patchfleet-db.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "time"] }

@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 # Our own crates.
 patchfleet-appenv = { path = "crates/appenv" }
+patchfleet-db = { path = "crates/db" }
 
 # Third-party crates.
 aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio"] }

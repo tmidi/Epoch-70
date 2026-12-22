@@ -54,3 +54,10 @@ unset POSTGRES_PASSWORD
 docker compose -f dev/compose.yaml --env-file dev/local.env up -d --build --wait
 
 docker compose -f dev/compose.yaml exec -T emulator aws-emulator -v
+
+# DATABASE_URL, and the variables that devtool's start-up guard checks.
+set -a
+. dev/local.env
+set +a
+. dev/emulator.env
+cargo run -p patchfleet-devtool -- migrate
