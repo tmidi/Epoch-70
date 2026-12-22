@@ -15,12 +15,17 @@ fn run(args: &[&str], vars: &[(&str, &str)]) -> std::io::Result<Output> {
 
 #[test]
 fn anything_but_a_known_subcommand_prints_the_usage() -> std::io::Result<()> {
-    for args in [&[][..], &["frobnicate"], &["migrate", "extra"]] {
+    for args in [
+        &[][..],
+        &["frobnicate"],
+        &["migrate", "extra"],
+        &["seed", "extra"],
+    ] {
         let output = run(args, &[])?;
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            "usage: patchfleet-devtool migrate\n",
+            "usage: patchfleet-devtool migrate | seed\n",
             "{args:?}"
         );
         assert!(output.stdout.is_empty(), "{args:?}");
@@ -34,6 +39,19 @@ fn migrate_without_a_database_url_fails() -> std::io::Result<()> {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
     assert!(stderr.contains("DATABASE_URL"), "stderr: {stderr}");
+    assert!(output.stdout.is_empty(), "stdout must be empty");
+    Ok(())
+}
+
+#[test]
+fn seed_without_credentials_fails() -> std::io::Result<()> {
+    let output = run(&["seed"], &[])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("AWS_SHARED_CREDENTIALS_FILE"),
+        "stderr: {stderr}"
+    );
     assert!(output.stdout.is_empty(), "stdout must be empty");
     Ok(())
 }

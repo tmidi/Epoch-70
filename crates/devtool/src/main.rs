@@ -1,17 +1,25 @@
 use std::process::ExitCode;
 
+use patchfleet_appenv::CheckedEnv;
 use patchfleet_db::DbError;
+use tokio::runtime::Runtime;
 
-const USAGE: &str = "usage: patchfleet-devtool migrate";
+const USAGE: &str = "usage: patchfleet-devtool migrate | seed";
+/// Start of the name of every local AWS resource.
+const SEED_PREFIX: &str = "patchfleet-local";
 
 fn main() -> ExitCode {
-    if let Err(error) = patchfleet_appenv::check_process_env() {
-        eprintln!("{error}");
-        return ExitCode::from(2);
-    }
+    let env = match patchfleet_appenv::check_process_env() {
+        Ok(env) => env,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::from(2);
+        }
+    };
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
         (Some(command), None) if command == "migrate" => migrate(),
+        (Some(command), None) if command == "seed" => seed(&env),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -24,15 +32,8 @@ fn migrate() -> ExitCode {
         eprintln!("DATABASE_URL is not set: run `just up`");
         return ExitCode::FAILURE;
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("cannot start the async runtime: {error}");
-            return ExitCode::FAILURE;
-        }
+    let Some(runtime) = runtime() else {
+        return ExitCode::FAILURE;
     };
     match runtime.block_on(patchfleet_db::migrate(&database_url)) {
         Ok(applied) => {
@@ -47,6 +48,41 @@ fn migrate() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn seed(env: &CheckedEnv) -> ExitCode {
+    let Some(runtime) = runtime() else {
+        return ExitCode::FAILURE;
+    };
+    let result = runtime.block_on(async {
+        let config = patchfleet_appenv::aws::aws_sdk_config(env)
+            .await
+            .map_err(|error| error.to_string())?;
+        patchfleet_devtool::seed(&config, SEED_PREFIX)
+            .await
+            .map_err(|error| error.to_string())
+    });
+    match result {
+        Ok(report) => {
+            for (item, outcome) in report.items {
+                println!("{outcome} {item}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The async runtime, or `None` after saying why it could not start.
+fn runtime() -> Option<Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .inspect_err(|error| eprintln!("cannot start the async runtime: {error}"))
+        .ok()
 }
 
 fn applied_message(applied: usize) -> String {

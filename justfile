@@ -2,7 +2,7 @@
 export HOST_UID := `id -u`
 export HOST_GID := `id -g`
 
-# Start Postgres and the AWS Emulator, then migrate the database.
+# Start Postgres and the AWS Emulator, then migrate the database and seed the emulator.
 up:
     dev/up.sh
 
@@ -15,6 +15,18 @@ down:
 reset:
     docker compose -f dev/compose.yaml down -v
     {{ quote(just_executable()) }} up
+
+# Create the local AWS resources. Safe to run again.
+seed:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    set -a
+    . dev/local.env
+    set +a
+    . dev/emulator.env
+    dev/preflight.sh emulator
+    cargo run -p patchfleet-devtool -- seed
 
 # Check formatting.
 fmt:
@@ -43,3 +55,16 @@ test-db:
     set +a
     dev/preflight.sh postgres
     cargo test -p patchfleet-db
+
+# Run the devtool tests against the local emulator and Postgres.
+test-emulator:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    set -a
+    . dev/local.env
+    set +a
+    . dev/emulator.env
+    dev/preflight.sh emulator
+    dev/preflight.sh postgres
+    cargo test -p patchfleet-devtool
