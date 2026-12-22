@@ -1,6 +1,7 @@
 target/
 dev/local.env
 dev/.venv-stackport/
+dev/.stackport/
 web/node_modules/
 web/dist/
 .superpowers/

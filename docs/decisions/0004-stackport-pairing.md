@@ -26,6 +26,12 @@ without making the milestone depend on it.
 - TLS verification stays on. StackPort's documentation says it reads the
   emulator's keys and certificate from `~/.aws/emulator/<port>/` by itself.
   `dev/emulator.env` also points at the same files for port 9297.
+- It may only see the local emulator, never a real AWS account. The script
+  stops unless `AWS_ENDPOINT_URL` is `https://127.0.0.1:9297` after sourcing
+  `dev/emulator.env`, which unsets the credential variables.
+- The script unsets `STACKPORT_ENDPOINTS`.
+- `STACKPORT_DATA_DIR` is `dev/.stackport` (Git-ignored), so endpoints saved in
+  `~/.stackport` are never loaded.
 - It shows AWS resources only. It does not replace the product dashboard.
 
 ## Consequences

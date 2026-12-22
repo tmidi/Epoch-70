@@ -27,6 +27,13 @@ fail() {
 dev/preflight.sh emulator
 . dev/emulator.env
 
+# StackPort may only ever see the local emulator: no real AWS account.
+[ "${AWS_ENDPOINT_URL:-}" = https://127.0.0.1:9297 ] ||
+    fail "AWS_ENDPOINT_URL must be https://127.0.0.1:9297 after sourcing dev/emulator.env"
+# No other endpoints: none from the shell, none saved in ~/.stackport.
+unset STACKPORT_ENDPOINTS
+export STACKPORT_DATA_DIR=$PWD/dev/.stackport
+
 if [ "$1" = ui ]; then
     # In a subshell: StackPort needs nothing else from dev/local.env.
     port=$(
@@ -65,15 +72,21 @@ if [ "$1" = ui ]; then
     exec "$venv/bin/stackport"
 fi
 
+# True when the text holds <name> as a whole resource name, not as part of a
+# longer one such as <name>-dlq. <name> may hold letters, digits and hyphens.
+lists_name() {
+    local text=$1 name=$2 other='[^A-Za-z0-9._-]'
+    # Not `grep -q`: it can exit early and break the pipe under `pipefail`.
+    printf '%s\n' "$text" | LC_ALL=C grep -E "(^|$other)$name($other|\$)" >/dev/null
+}
+
 # Fails unless `stackport list <service>` shows <name>.
 expect_listed() {
     local service=$1 name=$2 out
     out=$("$venv/bin/stackport" list "$service") || fail "\`stackport list $service\` failed"
     printf '%s\n' "$out"
-    case "$out" in
-        *"$name"*) ;;
-        *) fail "\`stackport list $service\` does not show $name: run \`just seed\`" ;;
-    esac
+    lists_name "$out" "$name" ||
+        fail "\`stackport list $service\` does not show $name: run \`just seed\`"
 }
 
 expect_listed sqs patchfleet-local-events
