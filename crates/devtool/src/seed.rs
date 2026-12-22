@@ -285,15 +285,10 @@ async fn ensure_secret(
         .secret_string(random_hex()?)
         .send()
         .await
-        .map_err(|error| {
-            // The request holds the secret, and a service's message may quote
-            // what it refused: keep the error code only.
-            let reason = error.code().map(str::to_owned);
-            SeedError::Request {
-                operation: "CreateSecret",
-                resource: name.to_owned(),
-                reason: reason.unwrap_or_else(|| causes(&error)),
-            }
+        .map_err(|error| SeedError::Request {
+            operation: "CreateSecret",
+            resource: name.to_owned(),
+            reason: reason_without_message(&error),
         })?;
     Ok(Outcome::Created)
 }
@@ -310,6 +305,20 @@ fn random_hex() -> Result<String, SeedError> {
         let _ = write!(hex, "{byte:02x}");
     }
     Ok(hex)
+}
+
+/// Why a request that holds a secret failed. A service's message may quote
+/// what it refused, so only the error code is kept.
+fn reason_without_message<E, R>(error: &SdkError<E, R>) -> String
+where
+    E: ProvideErrorMetadata + std::error::Error + 'static,
+    R: fmt::Debug + Send + Sync + 'static,
+{
+    match error.as_service_error() {
+        Some(service) => service.code().unwrap_or("unknown error").to_owned(),
+        // No service answered, so there is no message to keep out.
+        None => causes(error),
+    }
 }
 
 fn request_error<E, R>(operation: &'static str, resource: &str, error: &SdkError<E, R>) -> SeedError
@@ -351,7 +360,36 @@ fn missing(operation: &'static str, resource: &str, field: &'static str) -> Seed
 
 #[cfg(test)]
 mod tests {
+    use aws_sdk_secretsmanager::error::ErrorMetadata;
+    use aws_sdk_secretsmanager::operation::create_secret::CreateSecretError;
+
     use super::*;
+
+    #[test]
+    fn a_service_message_never_reaches_a_secret_request_error() {
+        for (code, reason) in [
+            (Some("ValidationException"), "ValidationException"),
+            (None, "unknown error"),
+        ] {
+            let mut metadata = ErrorMetadata::builder().message("refused value hunter2");
+            if let Some(code) = code {
+                metadata = metadata.code(code);
+            }
+            let error = SdkError::service_error(CreateSecretError::generic(metadata.build()), ());
+
+            assert_eq!(reason_without_message(&error), reason);
+        }
+    }
+
+    #[test]
+    fn a_secret_request_without_an_answer_says_why() {
+        let error: SdkError<CreateSecretError, ()> =
+            SdkError::timeout_error(std::io::Error::other("no answer in time"));
+
+        let reason = reason_without_message(&error);
+
+        assert!(reason.ends_with(": no answer in time"), "{reason}");
+    }
 
     #[test]
     fn a_redrive_policy_is_compared_by_meaning() {

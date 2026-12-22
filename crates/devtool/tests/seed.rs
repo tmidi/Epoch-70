@@ -1,7 +1,8 @@
 //! The seed against the running emulator: run with `just test-emulator`.
 //!
-//! Each test uses its own name prefix and deletes what it created, except the
-//! KMS keys, which cannot be deleted at once.
+//! Each test uses its own name prefix and deletes what it created. A KMS key
+//! cannot be deleted at once: its alias is deleted and the key is scheduled for
+//! deletion after the shortest wait KMS allows.
 
 // `allow-unwrap-in-tests` does not reach the helper functions of this file.
 #![allow(clippy::unwrap_used)]
@@ -53,7 +54,8 @@ where
     assert!(left_behind.is_empty(), "not cleaned up: {left_behind:?}");
 }
 
-/// Deletes the queues, bucket and secret, and returns what could not be deleted.
+/// Deletes the queues, bucket, secret and key alias, schedules the key for
+/// deletion, and returns what could not be done.
 async fn clean_up(cfg: &SdkConfig, prefix: &str) -> Vec<String> {
     let mut left_behind = Vec::new();
     let sqs = aws_sdk_sqs::Client::new(cfg);
@@ -92,7 +94,39 @@ async fn clean_up(cfg: &SdkConfig, prefix: &str) -> Vec<String> {
     {
         left_behind.push(secret);
     }
+    clean_up_key(cfg, prefix, &mut left_behind).await;
     left_behind
+}
+
+async fn clean_up_key(cfg: &SdkConfig, prefix: &str, left_behind: &mut Vec<String>) {
+    let kms = aws_sdk_kms::Client::new(cfg);
+    let alias = format!("alias/{prefix}-job-signing");
+    // The key ID must be read while the alias still names it.
+    let key_id = kms
+        .describe_key()
+        .key_id(&alias)
+        .send()
+        .await
+        .ok()
+        .and_then(|found| found.key_metadata)
+        .map(|key| key.key_id);
+    let Some(key_id) = key_id else {
+        left_behind.push(alias);
+        return;
+    };
+    if kms.delete_alias().alias_name(&alias).send().await.is_err() {
+        left_behind.push(alias);
+    }
+    if kms
+        .schedule_key_deletion()
+        .key_id(&key_id)
+        .pending_window_in_days(7)
+        .send()
+        .await
+        .is_err()
+    {
+        left_behind.push(format!("key {key_id}"));
+    }
 }
 
 /// The report of a seed in which every resource had the same outcome.
