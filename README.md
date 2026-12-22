@@ -15,6 +15,7 @@ The plan is in [docs/spec.md](docs/spec.md), the security view in
 |---|---|---|
 | Docker with Compose v2 | Your user must be able to reach the daemon | Docker 29.10, Compose v5.8 |
 | Rust via `rustup` | `rust-toolchain.toml` picks the version | 1.100.1 |
+| C compiler and linker | Debian/Ubuntu: `build-essential`. `cmake` was not needed on Linux x86_64 | |
 | `just` | `cargo install --locked just` | 1.60.0 |
 | `cargo-deny` | `cargo install --locked cargo-deny`; for `just check` | 0.22.3 |
 | Node | Version in `web/.nvmrc` (`26`); for `dev`, `test`, `check` | 26.15.1 |
@@ -24,7 +25,7 @@ The plan is in [docs/spec.md](docs/spec.md), the security view in
 The tested emulator is **AWS Emulator 1.0.1354**. `just up` prints the
 version it runs. The database is the `postgres:19` image.
 
-Everything here was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
+What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
 [Not run yet](#not-run-yet).
 
 ## First run
@@ -95,10 +96,15 @@ again), then restart `just dev`. Messages such as
 
 **A port is already in use.** Stop the other program. `just up` names port 5432
 or 9297. For StackPort you can instead set another `STACKPORT_PORT` in
-`dev/local.env`.
+`dev/local.env`. For `just dev`: if port 3000 is busy, set
+`API_BIND` to another address, such as `127.0.0.1:3001`. If port 5173 is busy,
+the web dev server does not move to another port (`strictPort`), so stop the
+other program.
 
 **HTTP proxy variables.** The Rust services and `devtool` ignore `HTTPS_PROXY`
-and similar variables for AWS calls. This is deliberate.
+and similar variables for AWS calls. This is deliberate. It covers `api`,
+`worker`, `signer` and `devtool` only. StackPort is a separate program, and its
+proxy behaviour is untested.
 
 **"must be a loopback address".** The guard found an endpoint that leaves this
 machine, often an `AWS_ENDPOINT_URL_<SERVICE>` variable set in your shell.

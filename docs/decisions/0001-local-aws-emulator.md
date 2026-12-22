@@ -32,9 +32,10 @@ keys and a new certificate on each start, and has telemetry on by default.
   deletes its files under `~/.aws/emulator/9297/`. After a restart, `just up`
   seeds again, and running services must be restarted.
 - The base images (`amazonlinux:2023`, `postgres:19`) are tags, not digests, so
-  only the emulator package is pinned exactly.
+  in the images, only
+  the emulator package is pinned exactly.
 - The emulator does not check IAM, key policies or bucket policies as AWS does.
 - StackPort's documentation says requests are limited to 16 MiB, and S3 to
-  64 MiB per bucket and 128 MiB in total. AWS's own guide was not found to
-  confirm this. **Risk for Milestone 5:** raw OSV snapshots in S3 may exceed
+  64 MiB per bucket and 128 MiB in total. They were not found in the pages of
+  AWS's emulator guide that were read for this milestone. Unconfirmed. **Risk for Milestone 5:** raw OSV snapshots in S3 may exceed
   these limits locally. Check the real limits before building feed import.

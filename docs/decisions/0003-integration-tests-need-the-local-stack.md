@@ -13,8 +13,9 @@ migrations and the seed. A test that is skipped silently looks like a pass.
 
 ## Decision
 
-- Integration tests in `crates/db` need Postgres. Those in `crates/devtool` need
-  the emulator and Postgres. They fail, and are not skipped, without them.
+- Some tests in `crates/db` and `crates/devtool` need the local stack: Postgres
+  for `db`, the emulator or Postgres for `devtool`. Without it they fail; they
+  are not skipped.
 - `just test-unit` runs the tests that need no local services.
 - `just test` runs preflight checks before any test and fails with a message
   that says to run `just up`. `just check` reaches the same checks at its test
