@@ -6,11 +6,14 @@
 
 mod support;
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use patchfleet_db::testing::TestDatabase;
 use patchfleet_db::{Actor, Db, DbError, Role, SessionId, ThrottleOutcome, sessions};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, ConnectOptions};
 use support::{
     REFUSED, app, as_owner, db, in_an_hour, new_tenant, new_user, owner, provisioner, random_hash,
     refusal, suspend, user,
@@ -39,6 +42,103 @@ async fn new_session(
 async fn connecting_as_the_owner_is_refused() {
     let result = Db::connect(TestDatabase::shared().owner_url()).await;
     assert!(matches!(result, Err(DbError::PrivilegedRole)));
+}
+
+/// Creates a login role with `attributes`, runs `setup`, calls `Db::connect` as
+/// that role, and removes everything again. In the statements `{role}` stands for
+/// the role: roles belong to the whole server, so its name is random.
+async fn connect_as_new_role(
+    attributes: &str,
+    setup: &[&str],
+    teardown: &[&str],
+) -> Result<(), DbError> {
+    let role = format!("pf_test_{}", Uuid::new_v4().simple());
+    let password = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let url = PgConnectOptions::from_str(TestDatabase::shared().app_url())
+        .unwrap()
+        .username(&role)
+        .password(&password)
+        .to_url_lossy()
+        .to_string();
+    let mut owner = owner().await;
+    let statement = |text: &str| AssertSqlSafe(text.replace("{role}", &role));
+
+    // Nothing may panic or return between here and the drop.
+    let connected: Result<_, sqlx::Error> = async {
+        let create = format!("CREATE ROLE {{role}} LOGIN {attributes} PASSWORD '{password}'");
+        sqlx::query(statement(&create)).execute(&mut owner).await?;
+        for text in setup {
+            sqlx::query(statement(text)).execute(&mut owner).await?;
+        }
+        Ok(Db::connect(&url).await.map(drop))
+    }
+    .await;
+    let mut removed = Vec::new();
+    for text in teardown.iter().chain(&["DROP ROLE IF EXISTS {role}"]) {
+        removed.push(sqlx::query(statement(text)).execute(&mut owner).await);
+    }
+
+    for result in removed {
+        result.unwrap();
+    }
+    connected.unwrap()
+}
+
+#[tokio::test]
+async fn connecting_as_a_role_without_privileges_works() {
+    connect_as_new_role("", &[], &[]).await.unwrap();
+}
+
+#[tokio::test]
+async fn connecting_as_a_role_that_bypasses_rls_is_refused() {
+    let result = connect_as_new_role("BYPASSRLS", &[], &[]).await;
+    assert!(matches!(result, Err(DbError::PrivilegedRole)), "{result:?}");
+}
+
+#[tokio::test]
+async fn connecting_as_the_owner_of_a_table_is_refused() {
+    let result = connect_as_new_role(
+        "",
+        &[
+            "CREATE TABLE public.{role} ()",
+            "ALTER TABLE public.{role} OWNER TO {role}",
+        ],
+        &["DROP TABLE IF EXISTS public.{role}"],
+    )
+    .await;
+    assert!(matches!(result, Err(DbError::PrivilegedRole)), "{result:?}");
+}
+
+/// The local owner is a superuser, but its members are not.
+#[tokio::test]
+async fn connecting_as_a_member_of_the_owner_is_refused() {
+    let table_owner: String = sqlx::query_scalar("SELECT quote_ident(current_user)")
+        .fetch_one(&mut owner().await)
+        .await
+        .unwrap();
+    let grant = format!("GRANT {table_owner} TO {{role}}");
+    let result = connect_as_new_role("", &[&grant], &[]).await;
+    assert!(matches!(result, Err(DbError::PrivilegedRole)), "{result:?}");
+}
+
+/// PostgreSQL answers the COMMIT of a failed transaction with a rollback, not with
+/// an error.
+#[tokio::test]
+async fn committing_after_a_failed_statement_is_an_error() {
+    let (tenant, other) = (new_tenant().await, new_tenant().await);
+    let db = db().await;
+    let hash = random_hash();
+    let mut tx = db.begin(tenant.id).await.unwrap();
+    sessions::create(&mut tx, tenant.admin, &hash, in_an_hour())
+        .await
+        .unwrap();
+    let failed = sessions::create(&mut tx, other.admin, &random_hash(), in_an_hour()).await;
+    assert!(failed.is_err());
+    let committed = tx.commit().await;
+    assert!(db.session_lookup(&hash).await.unwrap().is_none());
+    assert!(matches!(committed, Err(DbError::Query(_))), "{committed:?}");
+    // The connection goes back to the pool in order.
+    new_session(&db, tenant, in_an_hour()).await;
 }
 
 #[tokio::test]
@@ -109,7 +209,7 @@ async fn login_lookup_skips_suspended_tenants() {
 #[tokio::test]
 async fn the_app_role_cannot_read_users_directly() {
     for table in ["users", "login_throttle"] {
-        let query = sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
+        let query = AssertSqlSafe(format!("SELECT count(*) FROM {table}"));
         let result = sqlx::query(query).execute(&mut app().await).await;
         assert_eq!(refusal(result, table).0, REFUSED);
     }
@@ -333,11 +433,7 @@ async fn forgiving_clears_one_key_and_uncounts_another() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn twenty_simultaneous_attempts_with_a_limit_of_five_allow_exactly_five() {
-    // A `Db` each: a pool has fewer connections than there are attempts.
-    let mut dbs = Vec::new();
-    for _ in 0..20 {
-        dbs.push(db().await);
-    }
+    let dbs = support::dbs(20).await;
     for round in 0..10 {
         let key = new_key();
         let barrier = Arc::new(Barrier::new(dbs.len()));

@@ -8,8 +8,8 @@ use uuid::Uuid;
 use crate::audit::{self, Entry};
 use crate::tenant::set_tenant;
 use crate::{
-    Actor, DbError, OWNER_URL, Role, SigningKeyId, TenantId, UserId, connect_error, parse_url,
-    query_error,
+    Actor, DbError, OWNER_URL, Role, SigningKeyId, TenantId, TenantStatus, UserId, connect_error,
+    parse_url, query_error,
 };
 
 /// A connection of the owner. It obeys row-level security as well: every method
@@ -76,6 +76,41 @@ impl Provisioner {
                 .map_err(query_error)?;
         tx.commit().await.map_err(query_error)?;
         Ok(id.map(TenantId))
+    }
+
+    /// Suspends a tenant or makes it active again. A status that the tenant has
+    /// already is no change and no audit entry.
+    pub async fn set_tenant_status(
+        &mut self,
+        tenant: TenantId,
+        status: TenantStatus,
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin(tenant).await?;
+        // Locked, so that the status cannot change before the update.
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT status FROM tenants WHERE id = $1 FOR UPDATE")
+                .bind(tenant.0)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(query_error)?;
+        let current = current.ok_or(DbError::InvalidArgument("no such tenant"))?;
+        if current == status.as_str() {
+            return Ok(());
+        }
+        sqlx::query("UPDATE tenants SET status = $2 WHERE id = $1")
+            .bind(tenant.0)
+            .bind(status.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(query_error)?;
+        let entry = Entry {
+            action: "tenant.status_changed",
+            target_type: "tenant",
+            target_id: tenant.0,
+            details: json!({ "from": current, "to": status.as_str() }),
+        };
+        audit::record(&mut tx, tenant, Actor::System, entry).await?;
+        tx.commit().await.map_err(query_error)
     }
 
     /// Creates a user, with the audit entry in `tenant`. It is not a member yet:

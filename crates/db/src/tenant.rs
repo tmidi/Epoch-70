@@ -63,7 +63,15 @@ pub struct TenantTx {
 }
 
 impl TenantTx {
-    pub async fn commit(self) -> Result<(), DbError> {
+    /// Fails, and changes nothing, when any statement of the transaction failed:
+    /// also when the caller ignored that error.
+    pub async fn commit(mut self) -> Result<(), DbError> {
+        // The server answers the COMMIT of a failed transaction with a rollback and
+        // no error. Any other statement fails there (`in_failed_sql_transaction`).
+        sqlx::query("SELECT 1")
+            .execute(self.connection())
+            .await
+            .map_err(query_error)?;
         self.tx.commit().await.map_err(query_error)
     }
 
@@ -121,6 +129,23 @@ impl<T> Paged<T> {
         items.truncate(limit);
         let next = items.last().filter(|_| more).map(id);
         Paged { items, next }
+    }
+}
+
+/// Everything of a suspended tenant is shut out: logins, sessions, enrollment and
+/// hosts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TenantStatus {
+    Active,
+    Suspended,
+}
+
+impl TenantStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TenantStatus::Active => "active",
+            TenantStatus::Suspended => "suspended",
+        }
     }
 }
 

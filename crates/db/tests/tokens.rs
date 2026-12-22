@@ -9,7 +9,7 @@ mod support;
 use std::sync::Arc;
 
 use patchfleet_db::{
-    Db, EnrollError, Enrolled, HostStatus, Page, RevokeOutcome, TenantId, TokenId, tokens,
+    Db, EnrollError, Enrolled, HostStatus, Page, RevokeOutcome, TenantId, TokenId, hosts, tokens,
 };
 use support::{
     ALL, Tenant, count, db, in_an_hour, new_host, new_tenant, new_token, provisioner, random_hash,
@@ -183,18 +183,9 @@ async fn race(dbs: &[Db], hash: [u8; 32]) -> i64 {
     enrolled
 }
 
-/// A `Db` each: a pool may have fewer connections than there are racers.
-async fn dbs(number: usize) -> Vec<Db> {
-    let mut dbs = Vec::new();
-    for _ in 0..number {
-        dbs.push(db().await);
-    }
-    dbs
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn two_simultaneous_uses_of_a_single_use_token_enroll_exactly_one_host() {
-    let dbs = dbs(2).await;
+    let dbs = support::dbs(2).await;
     let tenant = new_tenant().await;
     for round in 1..=50 {
         let (hash, _) = new_token(&dbs[0], tenant, 1, in_an_hour()).await;
@@ -206,7 +197,7 @@ async fn two_simultaneous_uses_of_a_single_use_token_enroll_exactly_one_host() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sixteen_racers_for_three_uses_enroll_exactly_three() {
-    let dbs = dbs(16).await;
+    let dbs = support::dbs(16).await;
     let tenant = new_tenant().await;
     for round in 1..=10 {
         let (hash, _) = new_token(&dbs[0], tenant, 3, in_an_hour()).await;
@@ -214,6 +205,71 @@ async fn sixteen_racers_for_three_uses_enroll_exactly_three() {
         let total = hosts_and_uses(tenant.id).await;
         assert_eq!(total, (3 * round, 3 * round), "round {round}");
     }
+}
+
+/// Eight clients enroll one host after the other while the token is revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoke_racing_an_enrollment_never_enrolls_after_the_revoke() {
+    let dbs = support::dbs(9).await;
+    let (revoker, clients) = dbs.split_first().unwrap();
+    let tenant = new_tenant().await;
+    let mut all_enrolled = 0;
+    for round in 1..=20 {
+        // More uses than there are attempts: only the revoke can stop them.
+        let (hash, token) = new_token(revoker, tenant, 1000, in_an_hour()).await;
+        let barrier = Arc::new(Barrier::new(dbs.len()));
+        let clients: Vec<_> = clients
+            .iter()
+            .map(|db| {
+                let (db, barrier) = (db.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    let mut hosts = Vec::new();
+                    barrier.wait().await;
+                    for _ in 0..100 {
+                        match db.enroll_host(&hash, new_host()).await {
+                            Ok(enrolled) => hosts.push(enrolled.host_id),
+                            result => {
+                                assert_invalid(result);
+                                return hosts;
+                            }
+                        }
+                    }
+                    panic!("the revoke did not stop the enrollments");
+                })
+            })
+            .collect();
+        barrier.wait().await;
+        let outcome = revoke(revoker, tenant, token.id).await;
+        assert_eq!(outcome, RevokeOutcome::Revoked);
+        assert_invalid(revoker.enroll_host(&hash, new_host()).await);
+
+        let mut enrolled = Vec::new();
+        for client in clients {
+            enrolled.extend(client.await.unwrap());
+        }
+        let mut tx = revoker.begin(tenant.id).await.unwrap();
+        for id in &enrolled {
+            let host = hosts::get(&mut tx, *id).await.unwrap();
+            assert!(host.is_some(), "round {round}: no row for {id}");
+        }
+        let newest = Page {
+            limit: 1,
+            after: None,
+        };
+        let listed = tokens::list(&mut tx, newest).await.unwrap().items;
+        assert_eq!(listed[0].id, token.id);
+        let uses = usize::try_from(listed[0].use_count).unwrap();
+        assert_eq!(uses, enrolled.len(), "round {round}");
+        all_enrolled += uses;
+        // Nor is there a host that nobody was told about.
+        let (rows, _) = hosts_and_uses(tenant.id).await;
+        assert_eq!(
+            usize::try_from(rows).unwrap(),
+            all_enrolled,
+            "round {round}"
+        );
+    }
+    assert!(all_enrolled > 0, "no enrollment came before a revoke");
 }
 
 #[tokio::test]

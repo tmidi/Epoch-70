@@ -12,11 +12,11 @@ pub mod tokens;
 mod users;
 
 pub use audit::{Actor, AuditRow};
-pub use hosts::{EnrollError, Enrolled, HostAuth, HostStatus, NewHost, NonceOutcome};
+pub use hosts::{EnrollError, Enrolled, HostAuth, HostRow, HostStatus, NewHost, NonceOutcome};
 pub use ids::{AuditId, HostId, SessionId, SigningKeyId, TenantId, TokenId, UserId};
 pub use provision::{Provisioner, SigningKey};
 pub use sessions::SessionInfo;
-pub use tenant::{Db, Page, Paged, RevokeOutcome, TenantTx};
+pub use tenant::{Db, Page, Paged, RevokeOutcome, TenantStatus, TenantTx};
 pub use tokens::TokenRow;
 pub use users::{LoginUser, Role, ThrottleOutcome, UnknownRole};
 

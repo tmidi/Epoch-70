@@ -6,8 +6,8 @@
 mod support;
 
 use patchfleet_db::{
-    Actor, AuditRow, Db, HostId, Page, RevokeOutcome, Role, TenantId, TokenId, hosts, sessions,
-    tokens,
+    Actor, AuditRow, Db, DbError, HostId, Page, RevokeOutcome, Role, TenantId, TenantStatus,
+    TokenId, hosts, sessions, tokens,
 };
 use support::{
     ALL, Tenant, audit_page, db, in_an_hour, new_host, new_tenant, new_token, provisioner,
@@ -109,6 +109,27 @@ async fn provisioning_writes_exactly_one_audit_entry_each() {
     let tenant = provisioner.create_tenant("audited").await.unwrap();
     let entry = only_new_entry(&db, tenant, &[]).await;
     assert_entry(&entry, "tenant.created", system, ("tenant", tenant.0));
+
+    use TenantStatus::{Active, Suspended};
+    for (from, to) in [(Active, Suspended), (Suspended, Active)] {
+        let before = audit_page(&db, tenant, ALL).await.items;
+        // The second time nothing changes.
+        for _ in 0..2 {
+            provisioner.set_tenant_status(tenant, to).await.unwrap();
+        }
+        let entry = only_new_entry(&db, tenant, &before).await;
+        assert_entry(
+            &entry,
+            "tenant.status_changed",
+            system,
+            ("tenant", tenant.0),
+        );
+        let details = serde_json::json!({ "from": from.as_str(), "to": to.as_str() });
+        assert_eq!(entry.details, details);
+    }
+    let nowhere = TenantId(Uuid::new_v4());
+    let unknown = provisioner.set_tenant_status(nowhere, Suspended).await;
+    assert!(matches!(unknown, Err(DbError::InvalidArgument(_))));
 
     let before = audit_page(&db, tenant, ALL).await.items;
     let email = format!("{}@test.example", Uuid::new_v4());

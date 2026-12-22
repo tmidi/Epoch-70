@@ -7,8 +7,8 @@
 
 use patchfleet_db::testing::TestDatabase;
 use patchfleet_db::{
-    Actor, AuditRow, Db, NewHost, Page, Paged, Provisioner, Role, TenantId, TokenRow, UserId,
-    audit, tokens,
+    Actor, AuditRow, Db, NewHost, Page, Paged, Provisioner, Role, TenantId, TenantStatus, TokenRow,
+    UserId, audit, tokens,
 };
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
@@ -175,12 +175,21 @@ pub async fn count(tenant: TenantId, query: &str) -> i64 {
 }
 
 pub async fn suspend(tenant: TenantId) {
-    let changed = as_owner(
-        tenant,
-        "UPDATE tenants SET status = 'suspended' WHERE id = $1",
-    )
-    .await;
-    assert_eq!(changed, 1);
+    let mut provisioner = provisioner().await;
+    provisioner
+        .set_tenant_status(tenant, TenantStatus::Suspended)
+        .await
+        .unwrap();
+}
+
+/// A `Db` each for racers: one pool may have fewer connections than there are
+/// racers.
+pub async fn dbs(number: usize) -> Vec<Db> {
+    let mut dbs = Vec::new();
+    for _ in 0..number {
+        dbs.push(db().await);
+    }
+    dbs
 }
 
 /// 32 bytes that no other test uses.

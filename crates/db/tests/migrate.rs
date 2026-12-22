@@ -157,6 +157,50 @@ async fn a_refused_password_change_is_reported_without_revealing_it() {
     assert!(!both.contains(&password), "{both}");
 }
 
+/// Here the statement with the password itself fails: the server is told to hash
+/// the password for far longer than a statement may run.
+#[tokio::test]
+async fn a_password_statement_that_fails_does_not_reveal_the_password() -> Result<(), Box<dyn Error>>
+{
+    let owner_url = variable("DATABASE_URL");
+    let separator = if owner_url.contains('?') { '&' } else { '?' };
+    let slow_url = format!(
+        "{owner_url}{separator}options[scram_iterations]=2147483647&options[statement_timeout]=2s"
+    );
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    let change = tokio::spawn({
+        let password = password.clone();
+        async move { set_app_role_password(&slow_url, &password).await }
+    });
+
+    // Proof that it got as far as that statement.
+    let mut observer = PgConnection::connect(&owner_url).await?;
+    let mut seen = false;
+    while !change.is_finished() {
+        seen |= sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE state = 'active' AND query LIKE 'ALTER ROLE%PASSWORD%' || $1 || '%')",
+        )
+        .bind(&password)
+        .fetch_one(&mut observer)
+        .await?;
+        tokio::task::yield_now().await;
+    }
+    let Err(error) = change.await? else {
+        panic!("the password was changed");
+    };
+    assert!(
+        seen,
+        "the statement with the password was never seen: {error}"
+    );
+    assert!(matches!(error, DbError::SetPassword(_)), "{error:?}");
+    let both = format!("{error} {error:?}");
+    assert!(!both.contains(&password), "{both}");
+    // Rolled back: the configured password still works.
+    PgConnection::connect(&variable("APP_DATABASE_URL")).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_unsuitable_app_role_password_is_refused_without_revealing_it() {
     // Refused before any connection: nothing listens on this port.
