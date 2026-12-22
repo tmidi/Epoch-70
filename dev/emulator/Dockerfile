@@ -24,11 +24,19 @@ RUN set -eu; \
     gpg --batch --no-autostart --import publishing.asc; \
     gpg --batch --no-autostart --with-colons --fingerprint | grep -qx "fpr:::::::::${fpr}:" \
       || { echo "the publishing key does not have the expected fingerprint" >&2; exit 1; }; \
-    # VALIDSIG ends with the fingerprint of the key that made the signature, so a
-    # second key slipped into the downloaded key file cannot vouch for a package.
+    # VALIDSIG starts with the fingerprint of the key that made the signature and
+    # ends with that of its primary key, so a second key slipped into the
+    # downloaded key file cannot vouch for a package.
     gpg --batch --no-autostart --status-fd 1 --verify aws-emulator.rpm.sig aws-emulator.rpm > status; \
     grep -q "^\[GNUPG:\] VALIDSIG .* ${fpr}\$" status \
-      || { echo "the package is not signed by the expected key" >&2; exit 1; }
+      || { echo "the package is not signed by the expected key" >&2; exit 1; }; \
+    # Each signature gets exactly one of these codes, and VALIDSIG accompanies
+    # them all. Only GOODSIG means that neither signature nor key is expired or
+    # revoked.
+    if ! grep -q "^\[GNUPG:\] GOODSIG " status \
+      || grep -Eq "^\[GNUPG:\] (EXPSIG|EXPKEYSIG|REVKEYSIG) " status; then \
+      echo "the package's signature or its key is expired or revoked" >&2; exit 1; \
+    fi
 
 FROM public.ecr.aws/amazonlinux/amazonlinux:2023
 # A bind mount keeps the package file itself out of the image layers.

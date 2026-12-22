@@ -35,6 +35,16 @@ isolate_aws_env() {
     done
     # The first names a profile; the second makes boto3 ignore the endpoint.
     unset AWS_DEFAULT_PROFILE AWS_IGNORE_CONFIGURED_ENDPOINT_URLS
+    # Other sources of credentials.
+    unset AWS_WEB_IDENTITY_TOKEN_FILE AWS_ROLE_ARN \
+        AWS_CONTAINER_CREDENTIALS_RELATIVE_URI AWS_CONTAINER_CREDENTIALS_FULL_URI
+}
+
+# Keeps StackPort's requests to the emulator off any proxy. Call it only after
+# `pip install`, which may need the proxy.
+isolate_proxy_env() {
+    unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+    export NO_PROXY=127.0.0.1 no_proxy=127.0.0.1
 }
 
 dev/preflight.sh emulator
@@ -78,6 +88,7 @@ if [ ! -f "$installed" ] || [ dev/stackport/requirements.txt -nt "$installed" ];
         fail "could not install dev/stackport/requirements.txt"
     touch "$installed"
 fi
+isolate_proxy_env
 
 if [ "$1" = ui ]; then
     # StackPort has no login: loopback only, whatever the shell says.

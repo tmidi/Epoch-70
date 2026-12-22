@@ -70,13 +70,24 @@ start() {
     pids+=("$!")
 }
 
+# The web dev server needs none of the variables from dev/local.env, nor the AWS
+# ones, so it does not get them.
+start_web() {
+    local v
+    for v in $(compgen -e); do
+        case $v in AWS_*) unset "$v" ;; esac
+    done
+    unset POSTGRES_PASSWORD DATABASE_URL STACKPORT_PORT
+    exec npm --prefix web run dev
+}
+
 # Job control gives each program its own process group, so that stopping a group
 # also stops what npm starts. Ctrl+C then reaches only this script.
 set -m
 start patchfleet-api "$bin/patchfleet-api"
 start patchfleet-worker "$bin/patchfleet-worker"
 start patchfleet-signer "$bin/patchfleet-signer"
-start "the web dev server" npm --prefix web run dev
+start "the web dev server" start_web
 set +m
 
 # bash 3.2 has no `wait -n`.
