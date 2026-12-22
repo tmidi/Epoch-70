@@ -980,6 +980,8 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
+ "aws-sdk-sts",
+ "aws-smithy-http-client",
  "aws-types",
  "thiserror",
  "tokio",

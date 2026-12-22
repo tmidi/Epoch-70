@@ -1,9 +1,9 @@
 //! AWS SDK configuration for local mode.
 //!
-//! Everything that could lead the SDK to another host is set here in code: the
-//! endpoint, static credentials from one file, the region, and an empty set of
-//! profile files. The SDK's credential chain, region chain and shared config
-//! files are not used.
+//! What decides where the SDK connects is set here in code: the endpoint,
+//! static credentials from one file, the region, an empty set of profile files,
+//! and an HTTP client that uses no proxy. The SDK's credential chain, region
+//! chain, shared config files and proxy variables are not used.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,11 @@ use aws_config::{BehaviorVersion, ConfigLoader, Region, SdkConfig};
 #[allow(deprecated)]
 use aws_config::profile::profile_file::{ProfileFileKind, ProfileFiles};
 use aws_credential_types::Credentials;
+use aws_smithy_http_client::proxy::ProxyConfig;
+use aws_smithy_http_client::tls::{self, rustls_provider::CryptoMode};
+use aws_smithy_http_client::{Builder, ConnectorBuilder};
 use aws_types::os_shim_internal::{Env, Fs};
+use aws_types::sdk_config::SharedHttpClient;
 
 use crate::CheckedEnv;
 
@@ -92,7 +96,26 @@ async fn loader(
         .endpoint_url(endpoint_text(env))
         .region(Region::new(region.to_owned()))
         .credentials_provider(credentials)
-        .profile_files(no_profile_files))
+        .profile_files(no_profile_files)
+        .http_client(direct_https_client()))
+}
+
+/// The SDK's default HTTPS client with one change: it never uses a proxy, where
+/// the default reads `HTTPS_PROXY` and its relatives, loopback included.
+///
+/// TLS is rustls with aws-lc. The trusted roots are the default ones: the
+/// platform's store, or `SSL_CERT_FILE` and `SSL_CERT_DIR` when set.
+fn direct_https_client() -> SharedHttpClient {
+    Builder::new().build_with_connector_fn(|settings, components| {
+        let mut connector = ConnectorBuilder::default()
+            .tls_provider(tls::Provider::Rustls(CryptoMode::AwsLc))
+            .proxy_config(ProxyConfig::disabled());
+        connector.set_connector_settings(settings.cloned());
+        if let Some(components) = components {
+            connector.set_sleep_impl(components.sleep_impl());
+        }
+        connector.build()
+    })
 }
 
 /// Reads the static keys of the `default` profile with the SDK's profile file
@@ -150,8 +173,10 @@ fn endpoint_text(env: &CheckedEnv) -> &str {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::net::TcpListener;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     // Deprecated aliases, but the types they name live in `aws-runtime`, which
     // `aws-config` does not re-export.
@@ -406,5 +431,92 @@ mod tests {
             .unwrap();
         let service = config.service_config().unwrap();
         assert_eq!(service.load_config(key), None);
+    }
+
+    /// Accepts and closes every waiting connection, and returns how many there
+    /// were. The listener must be non-blocking.
+    fn drain(listener: &TcpListener) -> usize {
+        std::iter::from_fn(|| listener.accept().ok()).count()
+    }
+
+    fn local_listener() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        (listener, address)
+    }
+
+    /// Sends a request from a child process whose proxy variables all name one
+    /// local listener, while the checked endpoint names another.
+    #[test]
+    fn a_proxy_variable_does_not_redirect_requests() {
+        let dir = TempDir::new("proxy");
+        let credentials = dir.file("credentials", &static_keys());
+        let (proxy, proxy_address) = local_listener();
+        let (endpoint, endpoint_address) = local_listener();
+        let proxy_url = format!("http://{proxy_address}");
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "aws::tests::child_sends_a_request"])
+            .arg("--include-ignored")
+            .env_clear()
+            .env(CHILD, format!("https://{endpoint_address}"))
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("HTTP_PROXY", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("AWS_SHARED_CREDENTIALS_FILE", credentials)
+            .env("AWS_REGION", "eu-west-1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        // Neither listener speaks TLS or HTTP, so the request fails. All that
+        // matters is which one the connections reached.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let (mut to_proxy, mut to_endpoint) = (0, 0);
+        loop {
+            let finished = child.try_wait().unwrap().is_some();
+            to_proxy += drain(&proxy);
+            to_endpoint += drain(&endpoint);
+            if finished {
+                break;
+            }
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                panic!("the child did not finish in time");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        assert_eq!(to_proxy, 0, "connections reached the proxy");
+        assert!(to_endpoint > 0, "no connection reached the endpoint");
+    }
+
+    #[tokio::test]
+    #[ignore = "run by a_proxy_variable_does_not_redirect_requests"]
+    async fn child_sends_a_request() {
+        let Ok(endpoint) = std::env::var(CHILD) else {
+            return;
+        };
+        let vars = BTreeMap::from([
+            ("APP_ENV".to_owned(), "local".to_owned()),
+            ("AWS_ENDPOINT_URL".to_owned(), endpoint),
+        ]);
+        let Ok(env) = crate::check(&vars) else {
+            panic!("a loopback environment must be accepted");
+        };
+        let config = aws_sdk_config(&env).await.unwrap();
+
+        let result = aws_sdk_sts::Client::new(&config)
+            .get_caller_identity()
+            .send()
+            .await;
+
+        assert!(result.is_err(), "nothing answers at the endpoint");
     }
 }

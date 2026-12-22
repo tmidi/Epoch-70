@@ -10,9 +10,11 @@ workspace = true
 [dependencies]
 aws-config.workspace = true
 aws-credential-types.workspace = true
+aws-smithy-http-client.workspace = true
 aws-types.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+aws-sdk-sts.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
