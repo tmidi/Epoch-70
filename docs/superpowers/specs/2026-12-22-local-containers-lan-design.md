@@ -103,6 +103,10 @@ StackPort's "run it on the host ... loopback only" (the host half).
 - The work goes on branch `milestone-1-environment`.
 - 2026-12-22: the `web` container has its own Compose network instead of the
   project's default one, so it cannot reach the emulator's network or Postgres.
+- 2026-12-22: the variables of `dev/emulator.env` are fixed values in
+  `dev/compose.yaml`, not passed through from the calling shell as the Design
+  section says, so the shell cannot point a container at another endpoint. A test
+  compares them with `dev/emulator.env`.
 
 ## Known limits
 

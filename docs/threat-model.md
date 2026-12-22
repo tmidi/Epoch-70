@@ -20,6 +20,13 @@ in section 6 of [the spec](spec.md).
   server serves the web sources to whoever reaches it.
 - Postgres, the emulator and StackPort are published on 127.0.0.1 only, whatever
   `PUBLISH_ADDR` says. StackPort has no login and can change the emulator.
+  This holds from Docker Engine 28.0.0 on: before it, other devices on the same
+  network segment can reach ports published on 127.0.0.1
+  ([moby#45610](https://github.com/moby/moby/issues/45610)). `just up` refuses an
+  older engine, or one whose version it cannot read.
+- `PUBLISH_ADDR` comes from `dev/local.env` alone. No variable of the calling
+  shell and no `dev/.env` file can change it, the project or the profiles, and a
+  `dev/local.env` that cannot be read to its end is refused.
 - The `api`, `worker`, `signer`, `web` and StackPort containers run as the host
   user, with a read-only root file system, no capabilities and
   `no-new-privileges`. The only host directory mounted in `api`, `worker`,

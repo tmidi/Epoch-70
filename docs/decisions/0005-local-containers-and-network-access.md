@@ -28,6 +28,13 @@ lines of spec section 4: "publish ports on `127.0.0.1` only", "run `api`,
   in `dev/local.env`, `0.0.0.0` when unset.
 - On `127.0.0.1`, whatever `PUBLISH_ADDR` says: the emulator, whose certificate
   names only loopback; StackPort, which has no login; Postgres, which has no TLS.
+- `just up` needs Docker Engine 28.0.0 or later. On an older one, other devices
+  on the same network segment can reach ports published on `127.0.0.1`
+  ([moby#45610](https://github.com/moby/moby/issues/45610)). An unreadable version
+  and pre-releases of 28.0.0 are refused too.
+- `PUBLISH_ADDR` is read from `dev/local.env` only. A file that cannot be read to
+  its end is an error, not `0.0.0.0`; no variable names another file, and Compose
+  ignores `dev/.env`.
 - `devtool`, the tests and `just check` stay on the host.
 
 ## Alternatives rejected
@@ -44,8 +51,12 @@ lines of spec section 4: "publish ports on `127.0.0.1` only", "run `api`,
   `just up` runs; nothing answers until `just dev` or `just ui` runs.
 - Changing `PUBLISH_ADDR` or `STACKPORT_PORT` recreates the emulator at the next
   `just up`, which loses its content; `just up` seeds it again.
-- When `just up` replaces the emulator, it removes the running app and StackPort
-  containers. `just dev` or `just ui` exits 1, and the developer starts it again.
+- When `just up` replaces the emulator, or starts the same container again, it
+  removes the running app and StackPort containers. `just dev` and `just ui` also
+  watch the emulator's id and start time: when either changes, or it stops, they
+  remove their own containers and exit 1. The developer starts them again.
+- After a change of `PUBLISH_ADDR` or `STACKPORT_PORT`, `just dev`,
+  `just dev-check` and `just ui` refuse to start until `just up` has run.
 - `0.0.0.0` is every network interface of the machine, not only the local
   network. A `dev/local.env` without `PUBLISH_ADDR` means `0.0.0.0`.
 - The API and the dashboard are plain HTTP on the network.

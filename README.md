@@ -13,13 +13,21 @@ The plan is in [docs/spec.md](docs/spec.md), the security view in
 
 | Tool | Notes | Version used |
 |---|---|---|
-| Docker with the Compose plugin and BuildKit | Your user must be able to reach the daemon | Docker 29.10, Compose v5.8 |
+| Docker Engine 28.0.0 or later, with the Compose plugin and BuildKit | Your user must be able to reach the daemon. `just up` refuses an older engine (see below) | Docker 29.10, Compose v5.8 |
 | Rust via `rustup` | `rust-toolchain.toml` picks the version; for `up`, `seed`, `test`, `check` | 1.100.1 |
 | C compiler and linker | Debian/Ubuntu: `build-essential`. `cmake` was not needed on Linux x86_64 | |
 | `just` | `cargo install --locked just` | 1.60.0 |
 | `cargo-deny` | `cargo install --locked cargo-deny`; for `just check` | 0.22.3 |
 | Node | Version in `web/.nvmrc` (`26`); for `test` and `check` | 26.15.1 |
 | `openssl`, `curl` | `just up` uses both; `dev`, `dev-check`, `ui` and `ui-check` use `curl` | |
+
+Before Docker Engine 28.0.0, other devices on the same network segment can reach
+ports published on 127.0.0.1
+([port publishing](https://docs.docker.com/engine/network/port-publishing/),
+[moby#45610](https://github.com/moby/moby/issues/45610), fixed in
+[28.0.0](https://docs.docker.com/engine/release-notes/28/#2800)). Postgres, the
+emulator and StackPort depend on that limit. `just up` also refuses a version it
+cannot read and pre-releases of 28.0.0.
 
 The services, the web dev server and StackPort run in containers. `just dev`
 needs no Rust or Node on the host, and no Python is needed.
@@ -59,13 +67,16 @@ is always `epoch70`: `just reset` in one also deletes the other's database. Ever
 recipe ignores the shell's `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`,
 `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` and `COMPOSE_ENV_FILES`. It also takes
 `PUBLISH_ADDR`, `STACKPORT_PORT` and `POSTGRES_PASSWORD` from `dev/local.env`
-only, not from the shell.
+only, not from the shell. No variable can name another settings file, and a
+`dev/.env` file is ignored. A `dev/local.env` that cannot be read to its end (no
+permission, a syntax error, a line that fails, Windows line endings) stops the
+recipe with one line.
 
 ## Commands
 
 | Command | Result |
 |---|---|
-| `just up` | Starts Postgres and the emulator, waits for health, migrates, seeds |
+| `just up` | Starts Postgres and the emulator, prints the addresses it publishes on, waits for health, migrates, seeds |
 | `just seed` | Creates a queue, its dead-letter queue, a bucket, a signing key and a secret. Safe to repeat. No demo tenants before Milestone 2 |
 | `just dev` | Builds and runs `api`, `worker`, `signer` and `web` as containers until Ctrl+C, then removes those four |
 | `just ui` | Runs StackPort as a container until Ctrl+C (see [StackPort](#stackport)) |
@@ -106,10 +117,9 @@ them from `just up` on, even when nothing answers.
 
 `STACKPORT_PORT` must be from 1024 to 65535 and not 3000, 5173, 5432 or 9297.
 Changing it or `PUBLISH_ADDR` needs `just up`, which replaces the emulator
-container and seeds it again; what was in the emulator is lost. Port 5173 is
-published by the `web` container, so it follows a new `PUBLISH_ADDR` at the next
-`just dev`, even without `just up`. Port 3000 stays on the old address until
-`just up`.
+container and seeds it again; what was in the emulator is lost. Until then
+`just dev` and `just dev-check` (for `PUBLISH_ADDR`) and `just ui` (for
+`STACKPORT_PORT`) stop with a line that says so.
 
 ## Access from the local network
 
@@ -124,12 +134,18 @@ yet from a second device.
 
 To keep both on this machine, set `PUBLISH_ADDR=127.0.0.1` in `dev/local.env` and
 run `just up`. `PUBLISH_ADDR` must be an IPv4 address; it can also be one address
-of this machine.
+of this machine, but that has only been tested in the resolved configuration,
+never run.
 
 Limits:
 
 - `0.0.0.0` is every network interface of the machine, not only the local
   network, so a VPN or a public interface is included.
+- A host firewall such as ufw or firewalld usually does not filter them: Docker
+  diverts traffic to published ports before ufw's rules, and puts its networks in
+  a firewalld zone that accepts it
+  ([Docker's documentation](https://docs.docker.com/engine/network/packet-filtering-firewalls/)).
+  Not verified on the development machine.
 - Both are plain HTTP, with no login.
 - Use the IP address, not a host name: the Vite dev server refuses host names it
   does not know.
@@ -152,7 +168,8 @@ runs in the containers, where `127.0.0.1` is the emulator. See
 
 **The emulator restarted or stopped.** It keeps everything in memory and makes
 new access keys and a new certificate on each start. Run `just up` (it seeds
-again), then restart `just dev`. Messages such as
+again), then restart `just dev`. `just dev` and `just ui` notice, remove their
+containers and exit 1. Messages such as
 `emulator is not running: run just up` mean the same.
 
 **A port is already in use.** Stop the other program. `just up` names port 5432,
@@ -163,6 +180,12 @@ instead set another `STACKPORT_PORT` in `dev/local.env`. `just dev` names port
 **`just dev` or `just ui` stops with "... is gone, not by this ..." or "... was
 stopped, not by this ..." after `just up`.** `just up` replaced the emulator, so it removed the containers that shared its
 network. It prints a line saying so. Start `just dev` or `just ui` again.
+
+**"the emulator was restarted or replaced".** The same cause, or the emulator
+restarted by itself. Run `just up`, then `just dev` or `just ui` again.
+
+**"does not publish port ...".** `PUBLISH_ADDR` or `STACKPORT_PORT` changed, or
+the emulator container is from before port 3000 was added. Run `just up`.
 
 **"app containers are already running".** Another `just dev` runs, or one was
 killed without cleaning up. The message gives the `docker rm -f` command.

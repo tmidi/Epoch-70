@@ -12,22 +12,24 @@ move closed items to [Closed](#closed) with the date and the evidence.
 
 | Milestone | Status |
 |---|---|
-| 1: environment | Built. All five criteria pass (see below). Waiting for the owner's review. |
+| 1: environment | Built. All five criteria passed on the commits named below; the final acceptance check on the last commit is not recorded yet. Waiting for the owner's review. |
 | 2 to 8 | Not started. |
 
 ### Milestone 1 criteria
 
-| # | Criterion | Result | Evidence |
-|---|---|---|---|
-| 1 | From a clean clone, `just up` succeeds, and twice is harmless | Pass | Clean clone of `97df6d1`: first run exit 0 (`applied 1 migration`, five `created`); second run exit 0 (`applied 0 migrations`, five `exists`, containers not restarted) |
-| 2 | Integration test: SQS, S3, and a KMS P-256 signature verified with `p256` | Pass | `sqs_send_then_receive`, `s3_put_then_get`, `kms_p256_signature_verifies_with_p256` pass on the clean clone |
-| 3 | Services refuse a non-loopback AWS endpoint | Pass | `api`, `worker`, `signer` and `devtool` each exit 2 for `https://sqs.us-east-1.amazonaws.com` |
-| 4 | StackPort shows the seeded queue and bucket | Pass (2026-12-22) | `just ui-check` exit 0; `just ui` on 127.0.0.1 only. Details in [decision 0004](decisions/0004-stackport-pairing.md) |
-| 5 | `just check` passes | Pass | Clean clone of `97df6d1`: exit 0, 53 Rust tests passed, 2 ignored (helpers their parent tests run), 1 web test passed |
+| # | Criterion | Result | Observed on | Evidence |
+|---|---|---|---|---|
+| 1 | From a clean clone, `just up` succeeds, and twice is harmless | Pass | `97df6d1`; final check not recorded yet | Clean clone of `97df6d1`: first run exit 0 (`applied 1 migration`, five `created`); second run exit 0 (`applied 0 migrations`, five `exists`, containers not restarted) |
+| 2 | Integration test: SQS, S3, and a KMS P-256 signature verified with `p256` | Pass | `97df6d1`; final check not recorded yet | `sqs_send_then_receive`, `s3_put_then_get`, `kms_p256_signature_verifies_with_p256` pass on the clean clone |
+| 3 | Services refuse a non-loopback AWS endpoint | Pass | `97df6d1`; final check not recorded yet | `api`, `worker`, `signer` and `devtool` each exit 2 for `https://sqs.us-east-1.amazonaws.com` |
+| 4 | StackPort shows the seeded queue and bucket | Pass (2026-12-22) | StackPort on the host, after `97df6d1`; as a container `bb1665e` and `8d7f2f6`; final check not recorded yet | `just ui-check` exit 0; `just ui` on 127.0.0.1 only. Details in [decision 0004](decisions/0004-stackport-pairing.md) |
+| 5 | `just check` passes | Pass | `97df6d1`; main checkout `8d7f2f6`; final check not recorded yet | Clean clone of `97df6d1`: exit 0, 53 Rust tests passed, 2 ignored (helpers their parent tests run), 1 web test passed |
 
 Criteria 1, 2, 3 and 5 were checked on a clean clone of `97df6d1`. Criterion 4
 was checked in the main checkout after that commit; only documentation changed
-in between.
+in between. The code behind every criterion has changed since `97df6d1`. The
+final acceptance check, on the last commit of the containers work, **has not been
+recorded yet**: whoever runs it updates this table.
 
 ### Containers and network access (2026-12-22)
 
@@ -36,7 +38,10 @@ Requested by the owner and built on the same branch
 the checks above. It changed how `just up`, `dev`, `ui`, `ui-check` and `check`
 work. In the main checkout at `c187cdb`: `just up` exit 0 and nothing recreated,
 `just check` exit 0 (23 Compose layout tests among them, then `just dev-check`).
-`just ui-check` exit 0 at `bb1665e`. The criteria above have not been checked
+`just ui-check` exit 0 at `bb1665e`. After the final review's fixes, in the main
+checkout at `8d7f2f6`: `just check` exit 0 with 32 Compose layout tests. `just up`
+(nothing recreated), `just dev`, `just ui` and `just ui-check` were run on the
+same code just before it was committed. The criteria above have not been checked
 again on a clean clone (see N10).
 
 ### Repository
@@ -93,16 +98,18 @@ and seeded; the others only while their recipe runs.
 |---|---|---|---|
 | N1 | Anything on macOS | No macOS machine. Scripts were written for bash 3.2 and BSD tools but never run there. | Run `just up` twice, `just check`, `just dev`, `just ui-check` on a Mac |
 | N2 | Anything on arm64 | No arm64 machine. The emulator image and the Rust build are untested there. | Same commands on an arm64 machine |
-| N3 | The CI workflow, which now also builds the emulator, services and web images (not StackPort's) | The repository has no remote. The file passes `actionlint` only. The pinned action commits were checked once, early, and not again at the end. A cold `just check`, images rebuilt, took about 6 minutes on the development machine; the job's limit is 30. | Add a remote, push, and read the first run |
+| N3 | The CI workflow, which now also builds the emulator, services and web images (not StackPort's) | The repository has no remote. The file passes `actionlint` only. The pinned action commits were checked once, early, and not again at the end. A cold `just check`, images rebuilt, took about 6 minutes on the development machine; the job's limit is 45. | Add a remote, push, and read the first run |
 | N4 | Building the images, and StackPort, behind an HTTP proxy | No proxy in use here. `pip`, `npm` and `cargo` now run inside image builds, and StackPort's container sets `NO_PROXY=127.0.0.1`. | Run `just ui-check` and `just dev` on a machine that needs a proxy |
 | N5 | The emulator health check when Docker injects proxy settings into containers | Not reproduced. The check uses `--noproxy '*'`. | Run `just up` on a machine whose Docker config sets a proxy |
 | N6 | The StackPort page in a browser | Only the API behind the page was queried. | Open `http://127.0.0.1:8090` while `just ui` runs |
-| N7 | The containers, the address lookup in `just dev` (`lan_address`, its `route` and `ipconfig` branch) and hot reload on macOS, with bash 3.2 | No macOS machine | With N1, also run `just dev-check` and edit a web file while `just dev` runs |
+| N7 | The containers, the address lookup in `just dev` (`lan_address`, its `route` and `ipconfig` branch) and hot reload on macOS, with bash 3.2. Doubtful there: `env -0` in `compose_layout.rs`; `"${out##*$'\n'}"` in `dev/dev-check.sh`; noise from `ipconfig getifaddr ""` with no default route (`dev/dev.sh`); whether Docker Desktop binds `0.0.0.0:3000` and `:5173` on IPv6 too | No macOS machine | With N1, also run `just dev-check`, edit a web file while `just dev` runs, run `just dev` with no network, and `lsof -nP -iTCP -sTCP:LISTEN` |
 | N8 | The dashboard and the API from a second device | Only the development machine's own network address was tried | While `just dev` runs, open both addresses it prints from another device |
 | N9 | `just up` replacing the emulator while `just ui` runs | Exercised live with `just dev` only; `just ui` uses the same code | Change `STACKPORT_PORT`, run `just up` while `just ui` runs |
 | N10 | `just down` and `just reset` since the `app` and `ui` profiles, and the Milestone 1 criteria on a clean clone | They have not been run. The one related command, a dry run of `down` combined with a direct `compose up`, was blocked by the permission system (see below). The clean-clone check is done last, on the final commit. | In the final acceptance check, run them and record the output here |
-| N11 | Whether a host firewall filters ports 3000 and 5173 | Not checked: Docker manages its own firewall rules | From a second device, with the firewall as you intend to use it |
+| N11 | Whether a host firewall filters ports 3000 and 5173 | Not verified on this machine. Docker's documentation says published ports bypass ufw and are accepted by firewalld (see the README) | From a second device, with the firewall as you intend to use it |
 | N12 | `PUBLISH_ADDR` set to one non-loopback address of the machine | Only the Compose configuration tests use such a value; it was never run live | Set it in `dev/local.env`, run `just up`, then `just dev` and `just dev-check` |
+| N13 | A real restart, crash or replacement of the emulator while `just dev` or `just ui` runs, with the check of its id and start time | The emulator's state had to be kept. The comparison is tested with made-up values, and the reaction of `just ui` was run once with a pretended loss: container removed, exit 1. | In the final acceptance check: while `just dev` runs, `docker restart epoch70-emulator-1`; then `just up` |
+| N14 | `just up` against a real Docker Engine older than 28 | Only 29.10.2 is here. A stub `docker` that reported 27.5.1, `garbage` and nothing was refused before any Compose project command. | Run `just up` on a machine with an older engine |
 
 ## Decisions for the owner
 
@@ -120,6 +127,12 @@ and seeded; the others only while their recipe runs.
 | D12 | Emulator size limits (risk for Milestone 5) | StackPort's documentation says the emulator limits requests to 16 MiB and S3 to 64 MiB per bucket, 128 MiB in total. Not confirmed in AWS's guide. Matters for raw OSV snapshots. |
 | D13 | Libraries beyond the spec's list | Listed with reasons in the [README](../README.md#libraries-beyond-the-specs-list). |
 | D14 | The API and the dashboard are plain HTTP on the local network | Logins arrive in Milestone 2; passwords and session cookies would cross the network unencrypted. Choose TLS, or `PUBLISH_ADDR=127.0.0.1` as the default, before then. |
+| D15 | The minimum Docker Engine version is now 28.0.0 | Before it, other devices on the network segment can reach ports published on 127.0.0.1: StackPort (no login), the emulator and Postgres. `just up` refuses an older engine, a version it cannot read, and pre-releases of 28.0.0. The cost is that a developer on an old engine must upgrade. |
+| D16 | StackPort can be reached by web pages in the developer's browser | A page could try cross-site requests (CSRF) or DNS rebinding against `127.0.0.1` while `just ui` runs. StackPort has no login. Not examined. |
+| D17 | The `web` container may open connections to the internet, the local network and host services on `0.0.0.0` | Its own network separates it from the stack only. Blocking this needs an internal network or firewall rules. |
+| D18 | The API, which is reachable from the network, shares a network namespace with StackPort and the emulator | Harmless while it serves only `/healthz`. From Milestone 2, a server-side request forgery flaw in it would reach both on 127.0.0.1. |
+| D19 | Rootless Docker, a remote `DOCKER_HOST` and a remote `DOCKER_CONTEXT` are unsupported, and nothing checks for them | On a remote engine, "127.0.0.1" and the mounted directories are the other machine's. Decide whether `just up` should refuse them. |
+| D20 | The API may see Docker's address instead of the client's, because of address translation | Not examined. Matters for the rate limits of Milestone 2. |
 
 ### Rulings made on the owner's behalf
 
@@ -190,25 +203,30 @@ and `just reset` with the new profiles had not been run when this was written
 | F21 | Unit tests use predictable temporary directory names | `crates/appenv` tests | Any time |
 | F23 | A bad `PUBLISH_ADDR` or `STACKPORT_PORT` also stops `just down` and `just reset` (with a one-line message) | `dev/compose-env.sh` | Any time |
 | F24 | If the dashboard never becomes healthy, `just dev` keeps following the container logs but prints no addresses | `dev/app-containers.sh` | Any time |
-| F25 | A leftover `epoch70-dev-check` one-off container leads to a wrong hint, and concurrent runs of `dev-check` share the name | `dev/dev-check.sh` | Any time |
+| F25 | Concurrent runs of `just dev-check` share the name `epoch70-dev-check`, and a second run removes the container of the first (the wrong hint is fixed, see Closed) | `dev/dev-check.sh` | Any time |
 | F26 | When it starts its own containers, `dev-check` does not check that port 5173 is free on the host, so a Vite server there could answer instead (likely on macOS only) | `dev/dev-check.sh` | With N7 |
 | F27 | Two `just dev` started at the same instant can both pass the free check | `dev/dev.sh` | Any time |
-| F28 | A comment names `remove_app_containers`, since renamed `remove_containers` | `dev/dev-check.sh` | Next change to the file |
-| F29 | A Compose or daemon error is reported as "does not publish ...: run `just up`" | `dev/stackport.sh` | Any time |
 | F30 | No repeatable test for the clean-up of `just up` after a failed `up`; it was checked once with a stub `docker` | `dev/up.sh` | Before the next change to that step |
 | F31 | The one-off containers of `just ui-check` have no signal handling of their own | `dev/stackport.sh` | Any time |
-| F32 | An emulator restarted under the same container id (for example by a host restart) leaves running app containers cut off; `just up` does not remove them | `dev/up.sh` | Any time; restart `just dev` |
+| F32 | `just up` does not notice an emulator that was restarted under the same container id **before** it ran, for example by `docker restart`. `just dev` and `just ui` notice and stop by themselves, so this leaves only containers whose `just dev` was killed. A restart by `just up` itself is noticed (see Closed) | `dev/up.sh` | Any time; `docker rm -f` the app containers |
 | F33 | A program that starts `just dev` as a session leader and then drops the terminal leaves it running; an interactive shell does not | `dev/dev.sh` | If such a caller appears |
-| F34 | After `PUBLISH_ADDR` is changed without `just up`, `just dev` prints addresses for the new value while the emulator container still publishes 3000 on the old one. `just ui` checks its published port; `just dev` does not | `dev/dev.sh` | With the final review's fixes |
+| F35 | Port checks always probe 127.0.0.1. With `PUBLISH_ADDR` set to one address of the machine they can report a false "in use", or miss a program that holds the port on that address | `dev/port.sh`, `dev/up.sh`, `dev/dev.sh` | With N12 |
+| F36 | `just dev-check` reads Vite's output format (`import` at the start of a line, double quotes); a Vite upgrade can make `just check` fail falsely | `dev/dev-check.sh` | At the next Vite upgrade |
 
 ## Closed
 
 | Date | Item | Evidence |
 |---|---|---|
-| 2026-12-22 | Milestone 1 criterion 4: StackPort pairing never run | Owner installed `python3.12-venv`. `just ui-check` exit 0; `just ui` listened on 127.0.0.1:8090 only; one endpoint, TLS verification on. See [decision 0004](decisions/0004-stackport-pairing.md). |
+| 2026-12-22 | Milestone 1 criterion 4: StackPort pairing never run | Owner installed `python3.12-venv`. The run with StackPort on the host: `just ui-check` exit 0; `just ui` listened on 127.0.0.1:8090 only; one endpoint, TLS verification on. As a container it is published there instead, by the emulator container (decision 0005). See [decision 0004](decisions/0004-stackport-pairing.md). |
 | 2026-12-22 | D3: which local services listen on `0.0.0.0` | Owner: "Web and API only". `docker ps` shows 0.0.0.0 on 3000 and 5173 only; `compose_layout` tests assert it. [Decision 0005](decisions/0005-local-containers-and-network-access.md). |
 | 2026-12-22 | D4: run every service in a container | Owner approved the design. `api`, `worker`, `signer`, `web` and StackPort run as containers; `just dev-check` and `just ui-check` exit 0. Decision 0005. |
 | 2026-12-22 | F12: a signal at start-up could leave a child process running | `dev/dev.sh` starts no host process of its own services. On `cff18d5`, SIGINT at 12 moments between 0.1 and 4 s after start: status 0, nothing left. The signal handling was rewritten in `6412fa4` (10 moments there) and moved to `dev/app-containers.sh` in `bb1665e`; the timing sweep was not repeated after the move. |
 | 2026-12-22 | F16: `dev/dev.sh` assumed binaries in `target/debug` | The services run from the `epoch70-services` image; the script names no target directory. |
 | 2026-12-22 | F20: canonical-form rule not documented | Added to the README's safety guard and to decision 0002. |
 | 2026-12-22 | F22: after a failed `up` that had replaced the emulator, app containers could stay up on a dead network | `dev/up.sh` now removes them whether or not `up` succeeded (`bb1665e`); checked with a stub `docker`: removal ran, exit status 17 kept. |
+| 2026-12-22 | F25 (the hint): a leftover `epoch70-dev-check` container led to a wrong message | `just dev-check` removes it first (`8d7f2f6`). Run with such a container left on purpose: exit 0, nothing left. |
+| 2026-12-22 | F28: a comment named `remove_app_containers` | Corrected in `8d7f2f6`. |
+| 2026-12-22 | F29: a Compose error was reported as "does not publish ..." | `check_published` in `dev/app-containers.sh` reports it separately, for `just ui`, `dev` and `dev-check` (`8d7f2f6`); test `a_port_published_elsewhere_is_noticed`. |
+| 2026-12-22 | F32 (in part): an emulator started again under the same id was not noticed | `just up` compares id and start time before and after; `just dev` and `just ui` watch both (`8d7f2f6`). Tested with made-up values; the live check is N13. |
+| 2026-12-22 | F34: `just dev` did not notice port 3000 published on another address | `just dev` and `just dev-check` stop before building or starting anything (`8d7f2f6`). The helper was run against the live emulator with the expected address, another address and an unreachable daemon. |
+| 2026-12-22 | Final review: loopback ports on old engines, unreadable `dev/local.env` meaning `0.0.0.0`, `dev/.env` and `PATCHFLEET_LOCAL_ENV` changing settings, weak layout tests | Fixed in `2b9eedb` and `8d7f2f6`; each has a test in `compose_layout.rs`. |
