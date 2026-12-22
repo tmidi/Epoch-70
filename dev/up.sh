@@ -13,9 +13,6 @@ fail() {
 for tool in docker cargo openssl curl; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed or not on PATH"
 done
-docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not installed"
-docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it running, and may you use it?"
-
 # Create the directory before Docker does: Docker would make it owned by root.
 emulator_home=$HOME/.aws/emulator
 mkdir -p "$emulator_home" || fail "cannot create $emulator_home"
@@ -32,28 +29,44 @@ if [ ! -e dev/local.env ]; then
 POSTGRES_PASSWORD=$password
 DATABASE_URL=postgres://postgres:$password@127.0.0.1:5432/patchfleet
 STACKPORT_PORT=8080
+PUBLISH_ADDR=0.0.0.0
 LOCAL_ENV
     )
     echo "Created dev/local.env"
 fi
 
+# Stops here on a bad PUBLISH_ADDR, before Docker runs.
+. dev/compose-env.sh
+docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not installed"
+docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it running, and may you use it?"
+
 # A port that answers is fine only if one of this project's containers publishes it.
 . dev/port.sh
 ours=$(docker ps --filter label=com.docker.compose.project=epoch70 --format '{{.Ports}}')
-for port in 5432 9297; do
+for port in 5432 9297 3000; do
     if port_in_use "$port"; then
         case "$ours" in
-            *"127.0.0.1:$port->"*) ;;
+            # Any host address: PUBLISH_ADDR may have changed since.
+            *":$port->"*) ;;
             *) fail "port $port on 127.0.0.1 is already in use by another program: stop it and run \`just up\` again" ;;
         esac
     fi
 done
 
-# A variable in the shell would take precedence over the one in dev/local.env.
-unset POSTGRES_PASSWORD
-docker compose -f dev/compose.yaml --env-file dev/local.env up -d --build --wait
+compose up -d --build --wait
 
-docker compose -f dev/compose.yaml exec -T emulator aws-emulator -v
+# That leaves the containers of the app and ui profiles alone, also the ones cut
+# off because the emulator, whose network they share, was replaced (`depends_on`
+# does not reach them). Naming the running ones makes Compose recreate those, and
+# only those. --no-deps: this step never touches the emulator or Postgres.
+running=$(compose --profile "*" ps --services --status running)
+others=$(printf '%s\n' "$running" | grep -vxE 'emulator|postgres' || true)
+if [ -n "$others" ]; then
+    # Unquoted: one argument per service name.
+    compose --profile "*" up -d --no-build --no-deps --wait $others
+fi
+
+compose exec -T emulator aws-emulator -v
 
 # DATABASE_URL, and the variables for devtool's start-up guard and AWS calls.
 set -a

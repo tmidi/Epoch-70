@@ -1,7 +1,3 @@
-# Compose runs the emulator as this user.
-export HOST_UID := `id -u`
-export HOST_GID := `id -g`
-
 # List the recipes.
 default:
     @just --list
@@ -12,12 +8,19 @@ up:
 
 # Stop the local stack. The database is kept; everything in the emulator is lost.
 down:
-    docker compose -f dev/compose.yaml down
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . dev/compose-env.sh
+    # Without the profiles, `down` leaves their containers running.
+    compose --profile "*" down
 
 # Delete the database and the emulator state, then start again.
 [confirm("This deletes the local database and everything in the emulator. Continue? [y/N]")]
 reset:
-    docker compose -f dev/compose.yaml down -v
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . dev/compose-env.sh
+    compose --profile "*" down -v
     {{ quote(just_executable()) }} up
 
 # Create the local AWS resources. Safe to run again.

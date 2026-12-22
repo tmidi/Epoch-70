@@ -1,0 +1,10 @@
+# Keeps secrets, build output and Git data out of every build context.
+.git/
+target/
+dev/local.env
+dev/.venv-stackport/
+dev/.stackport/
+web/node_modules/
+web/dist/
+.superpowers/
+docs/

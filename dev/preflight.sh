@@ -27,9 +27,9 @@ check_emulator() {
 }
 
 check_postgres() {
-    # Compose refuses to read its file without these, even for `exec`.
-    HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose -f "$dev_dir/compose.yaml" \
-        exec -T postgres pg_isready -q -h 127.0.0.1 -U postgres -d patchfleet >/dev/null 2>&1 ||
+    # Prints its own message, so not inside the redirection below.
+    . "$dev_dir/compose-env.sh"
+    compose exec -T postgres pg_isready -q -h 127.0.0.1 -U postgres -d patchfleet >/dev/null 2>&1 ||
         fail "postgres is not running: run \`just up\`"
 }
 
