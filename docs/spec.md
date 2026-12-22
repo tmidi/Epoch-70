@@ -53,15 +53,18 @@ Each tenant is an organization with hundreds of hosts or more.
 
 ```text
 Developer machine
-|- api      (cargo run) --+--> Postgres      (Docker, 127.0.0.1:5432)
-|- worker   (cargo run) --+--> AWS Emulator  (Docker, https://127.0.0.1:9297)
-|- signer   (cargo run) --+
-|- web      (Vite dev server) --> api
-|- StackPort (127.0.0.1:8080)  --> AWS Emulator
+|- api      (container)   --+--> Postgres      (Docker, 127.0.0.1:5432)
+|- worker   (container)   --+--> AWS Emulator  (Docker, https://127.0.0.1:9297)
+|- signer   (container)   --+
+|- web      (Vite dev server, container) --> api
+|- StackPort (container, 127.0.0.1:8080)  --> AWS Emulator
 `- Ubuntu/Debian VMs
      |- patchfleet-agent   (unprivileged, network) --> api only
      `- patchfleet-helper  (root, no network) <-- Unix socket -- agent
 ```
+
+The diagram shows `api`, `worker`, `signer`, `web` and StackPort as containers.
+(Amended 2026-12-22, decision 0005.)
 
 | Component | Responsibility |
 |---|---|
@@ -128,10 +131,13 @@ Facts to design around (re-check them against the current guide):
 
 Requirements:
 
-- Publish ports on `127.0.0.1` only. Mount `~/.aws/emulator` so the host can read `ca.pem`.
+- Publish Postgres, the emulator and StackPort on `127.0.0.1` only. The API (3000) and
+  the web dev server (5173) are published at `PUBLISH_ADDR`, `0.0.0.0` by default.
+  Mount `~/.aws/emulator` so the host can read `ca.pem`. (Amended 2026-12-22, decision 0005.)
 - Print the emulator version during `just up`, and record the tested version in the README.
-- Run `api`, `worker` and `signer` on the host, not in containers. The guide does not
-  cover certificate validation for container hostnames.
+- Run `api`, `worker` and `signer` as containers that share the emulator container's
+  network, so the endpoint stays `https://127.0.0.1:9297`. Never give the emulator a
+  container hostname. (Amended 2026-12-22, decision 0005.)
 - Use the emulator only for SQS, S3, KMS and Secrets Manager.
 
 ### Environment file
@@ -163,8 +169,8 @@ unless `AWS_ENDPOINT_URL` is a loopback address.
 
 Source: https://github.com/DaviReisVieira/stackport
 
-- Install it with `pip` in a virtual environment and run it on the host with the
-  environment file above. Confirm it listens on loopback only; it documents no login.
+- Run it as a container on the emulator's network, published on `127.0.0.1` only; it
+  documents no login. (Amended 2026-12-22, decision 0005.)
 - The emulator is not on its list of named backends, so test the pairing in Milestone 1.
   If the certificate or a service fails, document the problem and use the AWS CLI.
   Do not turn off TLS verification, and do not block the milestone on it.
@@ -176,7 +182,7 @@ Source: https://github.com/DaviReisVieira/stackport
 |---|---|
 | `just up` | Starts Postgres and the emulator, waits for health, migrates, seeds |
 | `just seed` | Creates queues, dead-letter queues, buckets, keys, secrets and demo tenants. Safe to repeat. |
-| `just dev` | Runs `api`, `worker`, `signer` and `web` |
+| `just dev` | Runs `api`, `worker`, `signer` and `web` as containers (Amended 2026-12-22, decision 0005.) |
 | `just ui` | Starts StackPort |
 | `just vm-up` / `just vm-down` | Creates or removes one Ubuntu and one Debian test VM |
 | `just agent-install <vm>` | Builds, installs and enrolls the agent |

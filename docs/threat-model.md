@@ -12,8 +12,22 @@ in section 6 of [the spec](spec.md).
 - Local development only. No real AWS account is used (spec section 2, rule 10).
 - The loopback guard: `api`, `worker`, `signer` and `devtool` refuse an AWS
   endpoint that is not on this machine.
-- Postgres and the emulator are published on 127.0.0.1 only. `api` and the web
-  dev server listen there by default.
+- Every local service runs as a container
+  ([decision 0005](decisions/0005-local-containers-and-network-access.md)).
+- **The API (3000) and the dashboard (5173) are reachable from the local network,
+  over plain HTTP, by default.** `PUBLISH_ADDR` is `0.0.0.0` unless set, which is
+  every network interface of the machine. The API serves only `/healthz`; the dev
+  server serves the web sources to whoever reaches it.
+- Postgres, the emulator and StackPort are published on 127.0.0.1 only, whatever
+  `PUBLISH_ADDR` says. StackPort has no login and can change the emulator.
+- The `api`, `worker`, `signer`, `web` and StackPort containers run as the host
+  user, with a read-only root file system, no capabilities and
+  `no-new-privileges`. The only host directory mounted in `api`, `worker`,
+  `signer` and StackPort is the emulator's (`~/.aws/emulator`), read-only. The
+  `web` container mounts only `web/`, read-only, gets no database or AWS
+  variables, and has a network of its own, so it cannot connect to Postgres or
+  the emulator's network by container address. The emulator and Postgres
+  containers are not restricted in this way.
 - The emulator package is version-pinned and its signature checked.
 - `PUBLIC` has no rights on the database schema.
 
@@ -25,7 +39,9 @@ describes the planned system.
 **Gaps today:** the guard does not check `DATABASE_URL`; the database connection
 has no TLS; `devtool` and the tests connect as the `postgres` superuser (the
 services do not use the database yet); other programs on the developer machine
-can reach the local ports.
+can reach the local ports; other devices can reach the API and the dashboard, and
+a flaw in the Vite dev server would be open to them; the `web` container can
+still reach the internet and the ports that the host publishes to the network.
 
 ## Assets
 

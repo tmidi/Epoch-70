@@ -4,8 +4,9 @@ Date: 2026-12-22
 
 ## Status
 
-Accepted, implemented and verified on the development machine on 2026-12-22
-(see Verification below).
+Accepted. Verified on the development machine on 2026-12-22, first as a host
+process and then, after [decision 0005](0005-local-containers-and-network-access.md),
+as a container (see Verification below).
 
 ## Context
 
@@ -17,46 +18,50 @@ spec asks for a test of the pairing that the milestone does not depend on.
 
 - StackPort 0.4.16, pinned in `dev/stackport/requirements.txt`, against AWS
   Emulator 1.0.1354.
-- `just ui` serves it and `just ui-check` lists queues and buckets, on the
-  host, in `dev/.venv-stackport`, with `dev/emulator.env`.
-- It listens on 127.0.0.1 only, because it has no login. The port is
-  `STACKPORT_PORT` in `dev/local.env`, 8080 if unset.
+- It runs as a container built from `dev/stackport/Dockerfile`, in the emulator
+  container's network namespace. `just ui` serves it and `just ui-check` lists
+  queues and buckets. (Until 2026-12-22 it ran on the host, in
+  `dev/.venv-stackport`.)
+- It is published on 127.0.0.1 only, because it has no login. The host port is
+  `STACKPORT_PORT` in `dev/local.env`, 8080 if unset; inside the container it
+  listens on 8080. The emulator service publishes the port, so changing it needs
+  `just up`.
 - TLS verification stays on. StackPort's documentation says it finds the
-  emulator's keys and certificate in `~/.aws/emulator/<port>/`;
-  `dev/emulator.env` points at the same files.
-- It may only see the local emulator, never a real AWS account. The script
-  stops unless `AWS_ENDPOINT_URL` is `https://127.0.0.1:9297` after sourcing
-  `dev/emulator.env`, which unsets the credential variables.
-- The script unsets `STACKPORT_ENDPOINTS`, every `AWS_ENDPOINT_URL_<SERVICE>`,
-  `AWS_DEFAULT_PROFILE` and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`.
-- It also unsets the web identity and container credential variables and, after
-  `pip install`, the proxy variables, and sets `NO_PROXY=127.0.0.1`.
-- `STACKPORT_DATA_DIR` is `dev/.stackport` (Git-ignored). According to
-  StackPort's documentation, endpoints saved in `~/.stackport` are then not
-  loaded.
+  emulator's keys and certificate in `~/.aws/emulator/<port>/`; that directory is
+  mounted read-only, at the same path.
+- It may only see the local emulator, never a real AWS account.
+  `dev/compose.yaml` sets the container's variables to fixed values: those of
+  `dev/emulator.env`, and no credentials, other endpoint or proxy, whatever the
+  calling shell holds. A test in `crates/devtool` asserts the exact set.
+- Its settings, and any endpoint saved in it, are on a tmpfs and are gone with
+  the container.
+- The container runs as the host user, with a read-only root file system, no
+  capabilities and `no-new-privileges`.
 - It shows AWS resources only. It does not replace the product dashboard.
 
 ## Verification
 
-Run on 2026-12-22 on Ubuntu (x86_64), StackPort 0.4.16 with boto3 1.45.6,
-against AWS Emulator 1.0.1354, after `sudo apt install python3.12-venv`:
+Run on 2026-12-22 on Ubuntu (x86_64), StackPort 0.4.16 in a `python:3.12`
+container, against AWS Emulator 1.0.1354:
 
 - `just ui-check` exited 0. `stackport list sqs` showed
   `patchfleet-local-events` and `patchfleet-local-events-dlq`;
   `stackport list s3` showed `patchfleet-local-artifacts`.
 - While `just ui` ran with `STACKPORT_PORT=8090`, `ss -ltn` showed the port on
-  127.0.0.1 only. A request to the machine's network address was refused.
+  127.0.0.1 only. A request from the same machine to its network address was
+  refused.
 - `GET /api/endpoints` returned one endpoint, `https://127.0.0.1:9297`, with
-  `tls_verify` true. `GET /api/health` reported the emulator as the source of
-  both the keys and the TLS trust.
-- `GET /api/sqs/queues` and `GET /api/s3/buckets`, which the page uses,
-  returned the seeded queues and bucket.
-- The script's assumptions held: `stackport` with no arguments serves, `list`
-  prints names without colour codes when its output is not a terminal, and
-  0.4.16 honours `STACKPORT_DATA_DIR`, `STACKPORT_HOST` and `STACKPORT_PORT`.
+  `tls_verify` true and health `healthy`.
+- A second `just ui` exited 1 and left the first one running. Ctrl+C removed the
+  container and exited 0, and the emulator was not restarted.
+- The `web` container could not connect to StackPort.
 
-Not checked: the page in a browser (only the API behind it), and StackPort
-behind an HTTP proxy.
+Seen in the earlier run on the host and not repeated on the container:
+`GET /api/health` named the emulator as the source of both the keys and the TLS
+trust, and `GET /api/sqs/queues` and `GET /api/s3/buckets`, which the page uses,
+returned the seeded queues and bucket.
+
+Not checked: the page in a browser, StackPort behind an HTTP proxy, and macOS.
 
 ## Consequences
 

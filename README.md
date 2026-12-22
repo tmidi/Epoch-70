@@ -13,14 +13,16 @@ The plan is in [docs/spec.md](docs/spec.md), the security view in
 
 | Tool | Notes | Version used |
 |---|---|---|
-| Docker with Compose v2 | Your user must be able to reach the daemon | Docker 29.10, Compose v5.8 |
-| Rust via `rustup` | `rust-toolchain.toml` picks the version | 1.100.1 |
+| Docker with the Compose plugin and BuildKit | Your user must be able to reach the daemon | Docker 29.10, Compose v5.8 |
+| Rust via `rustup` | `rust-toolchain.toml` picks the version; for `up`, `seed`, `test`, `check` | 1.100.1 |
 | C compiler and linker | Debian/Ubuntu: `build-essential`. `cmake` was not needed on Linux x86_64 | |
 | `just` | `cargo install --locked just` | 1.60.0 |
 | `cargo-deny` | `cargo install --locked cargo-deny`; for `just check` | 0.22.3 |
-| Node | Version in `web/.nvmrc` (`26`); for `dev`, `test`, `check` | 26.15.1 |
-| `openssl`, `curl` | Used by `just up` | |
-| Python 3 with `venv` | Only for StackPort | |
+| Node | Version in `web/.nvmrc` (`26`); for `test` and `check` | 26.15.1 |
+| `openssl`, `curl` | `just up` uses both; `dev`, `dev-check` and `ui` use `curl` | |
+
+The services, the web dev server and StackPort run in containers. `just dev`
+needs no Rust or Node on the host, and no Python is needed.
 
 The tested emulator is **AWS Emulator 1.0.1354**. `just up` prints the
 version it runs. The database is the `postgres:19` image.
@@ -32,18 +34,32 @@ What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
 
     just up      # start Postgres and the emulator, migrate, seed
     just check   # everything CI runs
-    just dev     # api, worker, signer and web, until Ctrl+C
+    just dev     # api, worker, signer and web as containers, until Ctrl+C
 
-`api`, `worker` and `signer` run on the host, not in containers. In Milestone 1
-`api` answers `GET /healthz`, and `worker` and `signer` only start and wait.
+Every local service runs as a container. In Milestone 1 `api` answers
+`GET /healthz`, `worker` and `signer` only start and wait, and the dashboard is a
+page with a heading that does not call the API yet.
+
+The first `just dev`, `just check` and `just ui` build container images, which
+takes a few minutes.
 
 The first `just up` creates `dev/local.env`. It is Git-ignored and holds the
-local database password, `DATABASE_URL` and `STACKPORT_PORT`. The password is
-also stored in the database volume. If you delete the file while the volume
-exists, run `just reset`.
+local database password, `DATABASE_URL`, `STACKPORT_PORT` and `PUBLISH_ADDR`.
+**The default, `PUBLISH_ADDR=0.0.0.0`, lets other devices reach the API and the
+dashboard** (see [Access from the local network](#access-from-the-local-network)).
+A `dev/local.env` without the line means the same. The password is also stored in
+the database volume. If you delete the file while the volume exists, run
+`just reset`.
+
+In a checkout from before 2026-12-22, run `just up` once first: it recreates the
+emulator with its new ports and seeds it again.
 
 Two checkouts on one machine share one stack, because the Compose project name
-is always `epoch70`: `just reset` in one also deletes the other's database.
+is always `epoch70`: `just reset` in one also deletes the other's database. Every
+recipe ignores the shell's `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`,
+`COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` and `COMPOSE_ENV_FILES`. It also takes
+`PUBLISH_ADDR`, `STACKPORT_PORT` and `POSTGRES_PASSWORD` from `dev/local.env`
+only, not from the shell.
 
 ## Commands
 
@@ -51,13 +67,13 @@ is always `epoch70`: `just reset` in one also deletes the other's database.
 |---|---|
 | `just up` | Starts Postgres and the emulator, waits for health, migrates, seeds |
 | `just seed` | Creates a queue, its dead-letter queue, a bucket, a signing key and a secret. Safe to repeat. No demo tenants before Milestone 2 |
-| `just dev` | Runs `api`, `worker`, `signer` and `web` |
-| `just ui` | Starts StackPort (see [StackPort](#stackport)) |
+| `just dev` | Builds and runs `api`, `worker`, `signer` and `web` as containers until Ctrl+C, then removes those four |
+| `just ui` | Runs StackPort as a container until Ctrl+C (see [StackPort](#stackport)) |
 | `just vm-up` / `just vm-down` | Milestone 3 |
 | `just agent-install <vm>` | Milestone 3 |
 | `just test` | All Rust and web tests; needs the stack |
 | `just reset` | Asks first, then deletes the database and emulator state and starts again |
-| `just check` | Format, lint, tests, `cargo deny`, web lint and type check; needs the stack |
+| `just check` | Format, lint, tests, `cargo deny`, web lint and type check, then `just dev-check`; needs the stack |
 
 Other recipes:
 
@@ -68,26 +84,65 @@ Other recipes:
 | `just test-db` / `just test-emulator` | `db` tests / `devtool` tests against the stack |
 | `just fmt` / `just lint` / `just deny` | One check each |
 | `just ui-check` | Fails unless StackPort lists the seeded queue and bucket |
+| `just dev-check` | Checks the app containers: the API and dashboard answer, the web container has no database or AWS variables, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; otherwise it starts its own and removes them |
+
+Ctrl+C or closing the terminal ends `just dev` and `just ui` with status 0.
+SIGTERM sent to the `just` process itself makes `just` exit 143, although the
+containers are still removed.
 
 ## Ports
 
-All are on 127.0.0.1.
+| Port | Published on | Used by | Answers |
+|---|---|---|---|
+| 5432 | 127.0.0.1 | Postgres | while the stack is up |
+| 9297 | 127.0.0.1 | AWS Emulator (HTTPS) | while the stack is up |
+| 3000 | `PUBLISH_ADDR` (`0.0.0.0` by default) | `api` | while `just dev` runs |
+| 5173 | `PUBLISH_ADDR` (`0.0.0.0` by default) | Web dev server | while `just dev` runs |
+| 8080 | 127.0.0.1 | StackPort (`STACKPORT_PORT` in `dev/local.env` overrides) | while `just ui` runs |
 
-| Port | Used by |
-|---|---|
-| 5432 | Postgres |
-| 9297 | AWS Emulator (HTTPS) |
-| 3000 | `api` (`API_BIND` overrides the address and port) |
-| 5173 | Web dev server |
-| 8080 | StackPort (`STACKPORT_PORT` in `dev/local.env` overrides) |
+The API, `worker`, `signer` and StackPort share the emulator container's network,
+so ports 3000 and 8080 are published by the emulator container: Docker holds
+them from `just up` on, even when nothing answers.
+
+`STACKPORT_PORT` must be from 1024 to 65535 and not 3000, 5173, 5432 or 9297.
+Changing it or `PUBLISH_ADDR` takes effect at the next `just up`, which replaces
+the emulator container and seeds it again; what was in the emulator is lost.
+
+## Access from the local network
+
+With `just dev` running, another device opens:
+
+- the dashboard at `http://<machine address>:5173`
+- the API at `http://<machine address>:3000` (`/healthz` is the only route so far)
+
+`just dev` prints both, with the address your machine uses for its default route.
+This was tried from the development machine against its own network address, not
+yet from a second device.
+
+To keep both on this machine, set `PUBLISH_ADDR=127.0.0.1` in `dev/local.env` and
+run `just up`. `PUBLISH_ADDR` must be an IPv4 address; it can also be one address
+of this machine.
+
+Limits:
+
+- `0.0.0.0` is every network interface of the machine, not only the local
+  network, so a VPN or a public interface is included.
+- Both are plain HTTP, with no login.
+- Use the IP address, not a host name: the Vite dev server refuses host names it
+  does not know.
+- Postgres, the emulator and StackPort stay on 127.0.0.1 whatever `PUBLISH_ADDR`
+  says.
 
 ## Safety guard
 
 With `APP_ENV=local`, `api`, `worker`, `signer` and `devtool` refuse to start
 (exit code 2) unless `AWS_ENDPOINT_URL`, and every `AWS_ENDPOINT_URL_<SERVICE>`
 that is set, is an `https` URL with a loopback IP address. Host names, including
-`localhost`, are refused. A missing or unknown `APP_ENV` is refused too. The
-guard does not check `DATABASE_URL`. See
+`localhost`, are refused. The address must be written in its canonical form,
+such as `https://127.0.0.1:9297`: another spelling of a loopback address, a
+username in the URL or an uppercase scheme is refused. A missing or unknown
+`APP_ENV` is refused too. The guard does not check `DATABASE_URL`. The same guard
+runs in the containers, where `127.0.0.1` is the emulator. See
 [decision 0002](docs/decisions/0002-appenv-crate-and-loopback-guard.md).
 
 ## Troubleshooting
@@ -97,40 +152,46 @@ new access keys and a new certificate on each start. Run `just up` (it seeds
 again), then restart `just dev`. Messages such as
 `emulator is not running: run just up` mean the same.
 
-**A port is already in use.** Stop the other program. `just up` names port 5432
-or 9297. For StackPort you can instead set another `STACKPORT_PORT` in
-`dev/local.env`. For `just dev`: if port 3000 is busy, set
-`API_BIND` to another address, such as `127.0.0.1:3001`. If port 5173 is busy,
-the web dev server does not move to another port (`strictPort`), so stop the
-other program.
+**A port is already in use.** Stop the other program. `just up` names port 5432,
+9297, 3000 or the StackPort port; 3000 cannot be changed. For StackPort you can
+instead set another `STACKPORT_PORT` in `dev/local.env`. `just dev` names port
+5173; the dev server does not move to another port.
+
+**`just dev` or `just ui` stops with "is gone, not by this ..." after `just up`.**
+`just up` replaced the emulator, so it removed the containers that shared its
+network. It prints a line saying so. Start `just dev` or `just ui` again.
+
+**"app containers are already running".** Another `just dev` runs, or one was
+killed without cleaning up. The message gives the `docker rm -f` command.
 
 **HTTP proxy variables.** The Rust services and `devtool` ignore `HTTPS_PROXY`
-and similar variables for AWS calls. This is deliberate. It covers `api`,
-`worker`, `signer` and `devtool` only. StackPort is a separate program:
-`just ui` and `just ui-check` clear the proxy variables before they start it,
-but after `pip install`, which may need them. StackPort has not been run behind
-a proxy.
+and similar variables for AWS calls. This is deliberate. The containers get none
+of your shell's variables, and StackPort's container sets `NO_PROXY=127.0.0.1`.
+Building the images and running StackPort behind a proxy have not been tried.
 
 **"must be a loopback address".** The guard found an endpoint that leaves this
 machine, often an `AWS_ENDPOINT_URL_<SERVICE>` variable set in your shell.
-Unset it.
+Unset it. This concerns `devtool` and the tests; the containers do not read your
+shell's variables.
 
 ## Raising the emulator version
 
 1. Change `ARG EMULATOR_VERSION` in `dev/emulator/Dockerfile`.
 2. Run `just up`. It rebuilds the image, which checks the package signature,
-   and replaces the container. Restart `just dev` if it was running.
+   and replaces the container. Start `just dev` or `just ui` again if it was
+   running.
 3. Run `just check`.
 4. Update the tested version in this file.
 
 ## StackPort
 
 StackPort is a third-party web console for looking at the emulator. Version
-0.4.16 is pinned, and `just ui` and `just ui-check` install and run it.
+0.4.16 is pinned; `just ui` and `just ui-check` build it into a container image
+and run it on the emulator's network, published on 127.0.0.1 only.
 
-It was run on the development machine on 2026-12-22 against AWS Emulator
-1.0.1354. `just ui-check` exited 0 and listed the seeded queue and bucket, and
-`just ui` listened on 127.0.0.1 only, with TLS verification on.
+It was run as a container on the development machine on 2026-12-22 against AWS
+Emulator 1.0.1354. `just ui-check` exited 0 and listed the seeded queue and
+bucket, and `just ui` listened on 127.0.0.1 only, with TLS verification on.
 [Decision 0004](docs/decisions/0004-stackport-pairing.md) has the details. Port
 8080 was taken on that machine, so `STACKPORT_PORT` is set to 8090 there.
 
@@ -142,11 +203,12 @@ emulator and add other AWS endpoints. Keep it on loopback.
 The full list, with open decisions and deferred fixes, is in
 [docs/open-items.md](docs/open-items.md).
 
-- macOS
+- macOS, containers included
 - arm64
+- Access from a second device on the network
 - The CI workflow (`.github/workflows/ci.yml`): the repository has no remote; the
   file passes `actionlint` only
-- StackPort behind an HTTP proxy
+- Image builds and StackPort behind an HTTP proxy
 
 ## Libraries beyond the spec's list
 

@@ -101,6 +101,8 @@ StackPort's "run it on the host ... loopback only" (the host half).
   Milestone 2. From a container the database host is `postgres`.
 - `just check` includes the container smoke check, so CI builds the images.
 - The work goes on branch `milestone-1-environment`.
+- 2026-12-22: the `web` container has its own Compose network instead of the
+  project's default one, so it cannot reach the emulator's network or Postgres.
 
 ## Known limits
 
