@@ -1,0 +1,26 @@
+# Checked by `just deny` with cargo-deny 0.22.
+
+[advisories]
+ignore = []
+
+[licenses]
+# Add only what `cargo deny check licenses` reports for the dependency tree.
+# The workspace has no external dependencies yet, so nothing is allowed.
+allow = []
+
+[licenses.private]
+# Our own unpublished crates declare no license.
+ignore = true
+
+[bans]
+# The stack uses rustls only.
+deny = [
+    { crate = "openssl-sys", reason = "the stack uses rustls only" },
+    { crate = "native-tls", reason = "the stack uses rustls only" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
