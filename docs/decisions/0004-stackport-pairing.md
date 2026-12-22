@@ -30,6 +30,8 @@ spec asks for a test of the pairing that the milestone does not depend on.
   `dev/emulator.env`, which unsets the credential variables.
 - The script unsets `STACKPORT_ENDPOINTS`, every `AWS_ENDPOINT_URL_<SERVICE>`,
   `AWS_DEFAULT_PROFILE` and `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS`.
+- It also unsets the web identity and container credential variables and, after
+  `pip install`, the proxy variables, and sets `NO_PROXY=127.0.0.1`.
 - `STACKPORT_DATA_DIR` is `dev/.stackport` (Git-ignored). According to
   StackPort's documentation, endpoints saved in `~/.stackport` are then not
   loaded.
@@ -37,9 +39,9 @@ spec asks for a test of the pairing that the milestone does not depend on.
 
 ## Consequences
 
-To verify, with the stack up (`just up`):
+To verify, with the stack up (`just up`), install `python3-venv` (on the
+development machine: `python3.12-venv`), then run:
 
-    sudo apt install python3.12-venv
     just ui-check
     just ui
 

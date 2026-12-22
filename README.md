@@ -42,6 +42,9 @@ local database password, `DATABASE_URL` and `STACKPORT_PORT`. The password is
 also stored in the database volume. If you delete the file while the volume
 exists, run `just reset`.
 
+Two checkouts on one machine share one stack, because the Compose project name
+is always `epoch70`: `just reset` in one also deletes the other's database.
+
 ## Commands
 
 | Command | Result |
@@ -103,8 +106,9 @@ other program.
 
 **HTTP proxy variables.** The Rust services and `devtool` ignore `HTTPS_PROXY`
 and similar variables for AWS calls. This is deliberate. It covers `api`,
-`worker`, `signer` and `devtool` only. StackPort is a separate program, and its
-proxy behaviour is untested.
+`worker`, `signer` and `devtool` only. StackPort is a separate program:
+`just ui` and `just ui-check` clear the proxy variables before they start it,
+but after `pip install`, which may need them. StackPort itself has not been run.
 
 **"must be a loopback address".** The guard found an endpoint that leaves this
 machine, often an `AWS_ENDPOINT_URL_<SERVICE>` variable set in your shell.
