@@ -108,7 +108,8 @@ other program.
 and similar variables for AWS calls. This is deliberate. It covers `api`,
 `worker`, `signer` and `devtool` only. StackPort is a separate program:
 `just ui` and `just ui-check` clear the proxy variables before they start it,
-but after `pip install`, which may need them. StackPort itself has not been run.
+but after `pip install`, which may need them. StackPort has not been run behind
+a proxy.
 
 **"must be a loopback address".** The guard found an endpoint that leaves this
 machine, often an `AWS_ENDPOINT_URL_<SERVICE>` variable set in your shell.
@@ -127,19 +128,25 @@ Unset it.
 StackPort is a third-party web console for looking at the emulator. Version
 0.4.16 is pinned, and `just ui` and `just ui-check` install and run it.
 
-**It has not been run.** The development machine lacks the Python `venv` module,
-so the pairing with the emulator is unverified.
-[Decision 0004](docs/decisions/0004-stackport-pairing.md) says how to verify it
-and what to do if it fails. Port 8080 was taken on that machine, so
-`STACKPORT_PORT` is set to 8090 there.
+It was run on the development machine on 2026-12-22 against AWS Emulator
+1.0.1354. `just ui-check` exited 0 and listed the seeded queue and bucket, and
+`just ui` listened on 127.0.0.1 only, with TLS verification on.
+[Decision 0004](docs/decisions/0004-stackport-pairing.md) has the details. Port
+8080 was taken on that machine, so `STACKPORT_PORT` is set to 8090 there.
+
+StackPort has no login, and its page can change and delete what is in the
+emulator and add other AWS endpoints. Keep it on loopback.
 
 ## Not run yet
+
+The full list, with open decisions and deferred fixes, is in
+[docs/open-items.md](docs/open-items.md).
 
 - macOS
 - arm64
 - The CI workflow (`.github/workflows/ci.yml`): the repository has no remote; the
   file passes `actionlint` only
-- The StackPort pairing
+- StackPort behind an HTTP proxy
 
 ## Libraries beyond the spec's list
 
