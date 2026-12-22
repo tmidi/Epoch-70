@@ -9,6 +9,14 @@ publish = false
 
 # Versions shared by more than one crate are declared here.
 [workspace.dependencies]
+# Our own crates.
+patchfleet-appenv = { path = "crates/appenv" }
+
+# Third-party crates.
+aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", default-features = false }
+url = "2.5.9"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

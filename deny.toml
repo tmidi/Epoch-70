@@ -5,8 +5,13 @@ ignore = []
 
 [licenses]
 # Add only what `cargo deny check licenses` reports for the dependency tree.
-# The workspace has no external dependencies yet, so nothing is allowed.
-allow = []
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
 
 [licenses.private]
 # Our own unpublished crates declare no license.
