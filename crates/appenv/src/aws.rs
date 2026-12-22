@@ -157,9 +157,12 @@ async fn static_credentials(path: &Path) -> Result<Credentials, AwsConfigError> 
     ))
 }
 
-/// The endpoint as the SDK receives it: the parsed URL written out again, so
-/// the SDK reads the same host the guard checked. The `/` that `url` adds to an
-/// empty path is removed.
+/// The endpoint set in code: the parsed `AWS_ENDPOINT_URL` written out again,
+/// without the `/` that `url` adds to an empty path.
+///
+/// The SDK reads an `AWS_ENDPOINT_URL_<SERVICE>` variable itself, as raw text,
+/// and prefers it to this one. The guard therefore accepts only the canonical
+/// form of a loopback address, which the SDK reads as the same host.
 fn endpoint_text(env: &CheckedEnv) -> &str {
     let url = env.aws_endpoint();
     let text = url.as_str();
@@ -404,6 +407,8 @@ mod tests {
             .env("AWS_CONFIG_FILE", config_file)
             .env("AWS_SHARED_CREDENTIALS_FILE", credentials)
             .env("AWS_REGION", "eu-west-1")
+            // Must not make the SDK drop the endpoint set in code.
+            .env("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true")
             .output()
             .unwrap();
 

@@ -115,6 +115,85 @@ fn service_endpoints_are_checked_too() {
     );
 }
 
+/// The outcome of `value` in the global variable, then in a per-service one.
+fn in_both_variables(value: &str) -> [(&'static str, Result<(), EnvError>); 2] {
+    [
+        ("AWS_ENDPOINT_URL", endpoint(value)),
+        (
+            "AWS_ENDPOINT_URL_S3",
+            outcome(&[
+                ("APP_ENV", "local"),
+                ("AWS_ENDPOINT_URL", LOOPBACK),
+                ("AWS_ENDPOINT_URL_S3", value),
+            ]),
+        ),
+    ]
+}
+
+/// `url` reads each of these as a loopback address. The SDK reads a per-service
+/// variable with another parser, which may not.
+#[test]
+fn a_loopback_address_not_in_canonical_form_is_refused() {
+    let mut wrong = Vec::new();
+    for value in [
+        "https://127.0.0.1.:9297",
+        "https://2130706433:9297",
+        "https://0x7f.1:9297",
+        "https://017700000001:9297",
+        "https://127.1:9297",
+        "https://[0:0:0:0:0:0:0:1]:9297",
+        "HTTPS://127.0.0.1:9297",
+        "https:127.0.0.1:9297",
+        "https://user:pw@127.0.0.1:9297",
+        "https://@127.0.0.1:9297",
+        "https://127.0.0.1\\@example.com",
+        " https://127.0.0.1:9297",
+        "https://127.0.0.1:9297\t",
+        "https://127.0.0.1:",
+        "https://127.0.0.1:/",
+        "https://127.0.0.1:009297",
+        "https://127.0.0.1:+9297",
+    ] {
+        for (name, result) in in_both_variables(value) {
+            let expected = Err(EnvError::EndpointInvalid {
+                var: name.to_owned(),
+            });
+            if result != expected {
+                wrong.push(format!("{name}={value:?}: {result:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_canonical_loopback_address_is_accepted_in_every_variable() {
+    for value in [
+        "https://127.0.0.1:9297",
+        "https://127.0.0.1:9297/",
+        "https://127.0.0.2:9297",
+        "https://[::1]:9297",
+        "https://127.0.0.1",
+    ] {
+        for (name, result) in in_both_variables(value) {
+            assert_eq!(result, Ok(()), "{name}={value:?}");
+        }
+    }
+}
+
+#[test]
+fn error_text_never_contains_the_user_information() {
+    for (name, result) in in_both_variables("https://user:pw@127.0.0.1:9297") {
+        let Err(error) = result else {
+            panic!("user information in {name} must be refused");
+        };
+        for text in [error.to_string(), format!("{error:?}")] {
+            assert!(!text.contains("pw"), "{text}");
+            assert!(!text.contains("user"), "{text}");
+        }
+    }
+}
+
 #[test]
 fn app_env_is_required() {
     assert_eq!(

@@ -55,7 +55,8 @@ pub enum EnvError {
     /// `AWS_ENDPOINT_URL` is not set.
     #[error("AWS_ENDPOINT_URL is not set; set it to the emulator's loopback address")]
     EndpointMissing,
-    /// The endpoint variable is not UTF-8 or does not parse as a URL.
+    /// The endpoint variable is not UTF-8, does not parse as a URL, or does not
+    /// write its loopback address in canonical form.
     #[error("{var} is not a valid URL")]
     EndpointInvalid {
         /// Name of the refused variable.
@@ -81,7 +82,8 @@ pub enum EnvError {
 ///
 /// `APP_ENV` must be `local`. `AWS_ENDPOINT_URL` must be set, and it and every
 /// `AWS_ENDPOINT_URL_*` variable must be an `https` URL whose host is a
-/// loopback IP literal. Host names, `localhost` included, are refused.
+/// loopback IP literal in canonical form, with at most a port added. Host names,
+/// `localhost` included, and user information are refused.
 pub fn check(vars: &BTreeMap<String, String>) -> Result<CheckedEnv, EnvError> {
     let app_env = match vars.get(APP_ENV).map(String::as_str) {
         None => return Err(EnvError::AppEnvMissing),
@@ -148,7 +150,30 @@ fn loopback_url(var: &str, value: &str) -> Result<Url, EnvError> {
             host: url.host_str().unwrap_or_default().to_owned(),
         });
     }
+    if !has_canonical_authority(value, &url) {
+        return Err(EnvError::EndpointInvalid { var: var() });
+    }
     Ok(url)
+}
+
+/// True when `value`, the text `url` was parsed from, starts with `https://` and
+/// the host exactly as `url` writes it, followed by at most a port.
+///
+/// `url` normalises what it reads, `127.1` to `127.0.0.1` for example. The SDK
+/// reads the per-service variables itself, with another parser, and could take
+/// such a value for a host name.
+fn has_canonical_authority(value: &str, url: &Url) -> bool {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let Some(after_host) = url.host_str().and_then(|host| authority.strip_prefix(host)) else {
+        return false;
+    };
+    match after_host.strip_prefix(':') {
+        Some(port) => (1..=5).contains(&port.len()) && port.bytes().all(|b| b.is_ascii_digit()),
+        None => after_host.is_empty(),
+    }
 }
 
 #[cfg(all(test, unix))]
