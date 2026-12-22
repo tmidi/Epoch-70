@@ -596,6 +596,34 @@ fn a_good_stackport_port_is_accepted() {
 }
 
 #[test]
+fn the_web_container_shares_no_network_with_the_stack() {
+    // The dev server is reachable from the local network. On a shared network it
+    // would reach Postgres, and the emulator's namespace, where StackPort has no
+    // login. It needs none of them: the browser calls the API itself.
+    let config = resolved(&[]);
+    let networks = |name: &str| -> Vec<&str> {
+        let service = service(&config, name);
+        assert!(service.get("network_mode").is_none(), "{name}");
+        service["networks"]
+            .as_object()
+            .unwrap_or_else(|| panic!("no networks: {name}"))
+            .keys()
+            .map(String::as_str)
+            .collect()
+    };
+    let web = networks("web");
+    assert!(!web.is_empty());
+    assert!(!web.contains(&"default"), "{web:?}");
+    for name in ["emulator", "postgres"] {
+        let others = networks(name);
+        assert!(
+            web.iter().all(|network| !others.contains(network)),
+            "{name}: {others:?}, web: {web:?}"
+        );
+    }
+}
+
+#[test]
 fn the_web_image_uses_the_pinned_node() {
     let version = read("web/.nvmrc");
     let major = version.trim().split('.').next().unwrap();

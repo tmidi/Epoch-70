@@ -105,8 +105,9 @@ services:
     <<: *service
     command: ["patchfleet-signer"]
 
-  # The web dev server. On the project network, not the emulator's, and with no
-  # variables and no emulator files: it needs none.
+  # The web dev server. It is reachable from the local network and needs nothing
+  # of the stack (the browser calls the API itself), so it has its own network,
+  # no variables and no emulator files.
   web:
     profiles: ["app"]
     image: epoch70-web
@@ -130,6 +131,8 @@ services:
       - /tmp
     ports:
       - "${PUBLISH_ADDR:-0.0.0.0}:5173:5173"
+    # Not the default one, where Postgres and the emulator's namespace are.
+    networks: [web]
     healthcheck:
       # `just dev` shows the addresses once this passes.
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
@@ -182,6 +185,10 @@ services:
       emulator:
         condition: service_healthy
         restart: true
+
+networks:
+  # For `web` alone.
+  web:
 
 volumes:
   postgres-data:
