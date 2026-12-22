@@ -73,9 +73,12 @@ async fn sqs_send_then_receive() {
                 .await
                 .unwrap();
 
+            // With no visibility timeout the message can be received again at
+            // once, so only the delete can make the second receive empty.
             let first = sqs
                 .receive_message()
                 .queue_url(&url)
+                .visibility_timeout(0)
                 .wait_time_seconds(5)
                 .send()
                 .await
