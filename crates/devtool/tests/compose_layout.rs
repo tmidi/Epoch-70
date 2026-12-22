@@ -177,6 +177,20 @@ fn service_environment_matches_emulator_env() {
     ]);
     for name in SERVICES {
         let environment = &service(&config, name)["environment"];
+        // Nothing beyond these: above all no AWS credentials.
+        let mut names: Vec<&str> = expected.keys().map(String::as_str).collect();
+        if name == "api" {
+            names.push("API_BIND");
+        }
+        names.sort_unstable();
+        let mut set: Vec<&str> = environment
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        set.sort_unstable();
+        assert_eq!(set, names, "{name}");
         for (variable, value) in &expected {
             assert_eq!(
                 environment[variable].as_str(),
@@ -269,6 +283,12 @@ fn settings(name: &str, local_env: &str, vars: &[(&str, &str)]) -> Vec<String> {
         .collect()
 }
 
+fn id(flag: &str) -> String {
+    stdout_of(clean("id").arg(flag).output().unwrap())
+        .trim_end()
+        .to_owned()
+}
+
 #[test]
 fn a_bad_publish_addr_is_refused() {
     let quoted = [
@@ -283,16 +303,22 @@ fn a_bad_publish_addr_is_refused() {
         "010.0.0.1",
     ]
     .map(|value| format!("PUBLISH_ADDR='{value}'\n"));
-    // Mistyped lines that leave the variable unset must not mean the default.
-    let mistyped = ["PUBLISH_ADDR= 127.0.0.1\n", "PUBLISH_ADDR =127.0.0.1\n"].map(str::to_owned);
+    // Mistyped lines: they must not mean the default, and sourcing them must not
+    // print the shell's own errors.
+    let mistyped = [
+        "PUBLISH_ADDR= 127.0.0.1\n",
+        "PUBLISH_ADDR =127.0.0.1\n",
+        "export PUBLISH_ADDR= 127.0.0.1\n",
+        "PUBLISH_ADDR=127.0.0.1 0.0.0.0\n",
+        "PUBLISH_ADDR\n",
+    ]
+    .map(str::to_owned);
     for local_env in quoted.iter().chain(&mistyped) {
         let output = source_compose_env("bad", local_env, &[]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "accepted {local_env:?}");
-        assert!(
-            stderr.lines().last().unwrap_or("").contains("PUBLISH_ADDR"),
-            "{local_env:?}: {stderr}"
-        );
+        assert_eq!(stderr.lines().count(), 1, "{local_env:?}: {stderr}");
+        assert!(stderr.contains("PUBLISH_ADDR"), "{local_env:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{local_env:?}");
     }
 }
@@ -312,7 +338,7 @@ fn the_calling_shell_cannot_override_local_env() {
         &shell,
     );
     assert_eq!(set[..3], ["127.0.0.1", "8090", "from-the-file"]);
-    assert_ne!(set[3], "0");
+    assert_eq!(set[3..], [id("-u"), id("-g")]);
 
     let defaults = settings("override-defaults", "", &shell);
     assert_eq!(defaults[..3], ["0.0.0.0", "8080", ""]);
@@ -322,4 +348,51 @@ fn the_calling_shell_cannot_override_local_env() {
 fn a_missing_publish_addr_means_every_interface() {
     let set = settings("missing", "# PUBLISH_ADDR=127.0.0.1\n", &[]);
     assert_eq!(set[0], "0.0.0.0");
+}
+
+#[test]
+fn a_quoted_exported_and_commented_line_is_accepted() {
+    let set = settings(
+        "accepted",
+        "export PUBLISH_ADDR=\"127.0.0.1\" # not from the network\nPUBLISH_ADDR_OLD= x\n",
+        &[],
+    );
+    assert_eq!(set[0], "127.0.0.1");
+}
+
+#[test]
+fn compose_variables_of_the_calling_shell_are_dropped() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("compose-variables.local.env");
+    std::fs::write(&file, "").unwrap();
+    let names = [
+        "COMPOSE_PROJECT_NAME",
+        "COMPOSE_PROFILES",
+        "COMPOSE_FILE",
+        "COMPOSE_PATH_SEPARATOR",
+        "COMPOSE_ENV_FILES",
+    ];
+    let script = format!(
+        "set -euo pipefail; . dev/compose-env.sh; \
+         for name in {}; do [ -z \"${{!name+set}}\" ] || echo \"still set: $name\" >&2; done; \
+         compose config --format json",
+        names.join(" ")
+    );
+    let output = clean("bash")
+        .args(["-c", &script])
+        .env("PATCHFLEET_LOCAL_ENV", &file)
+        .env("COMPOSE_PROJECT_NAME", "other")
+        .env("COMPOSE_PROFILES", "app")
+        .env("COMPOSE_FILE", "/nonexistent.yaml")
+        .env("COMPOSE_PATH_SEPARATOR", ";")
+        .env("COMPOSE_ENV_FILES", "/nonexistent.env")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!stderr.contains("still set"), "{stderr}");
+    let config: Value = serde_json::from_str(&stdout_of(output)).unwrap();
+    assert_eq!(config["name"], "epoch70");
+    // Without the `app` profile, a plain `up` leaves these out.
+    for name in SERVICES {
+        assert!(!services(&config).contains_key(name), "{name}");
+    }
 }

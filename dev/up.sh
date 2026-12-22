@@ -59,7 +59,9 @@ compose up -d --build --wait
 # off because the emulator, whose network they share, was replaced (`depends_on`
 # does not reach them). Naming the running ones makes Compose recreate those, and
 # only those. --no-deps: this step never touches the emulator or Postgres.
-running=$(compose --profile "*" ps --services --status running)
+# --orphans=false: `ps` also lists containers of services since removed from the
+# file, and naming one in `up` fails.
+running=$(compose --profile "*" ps --services --status running --orphans=false)
 others=$(printf '%s\n' "$running" | grep -vxE 'emulator|postgres' || true)
 if [ -n "$others" ]; then
     # Unquoted: one argument per service name.

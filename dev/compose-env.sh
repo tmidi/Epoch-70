@@ -6,8 +6,10 @@
 #
 # Exports HOST_UID, HOST_GID, PUBLISH_ADDR, STACKPORT_PORT and POSTGRES_PASSWORD.
 # Compose prefers the shell's variables, so the last three are taken from
-# dev/local.env only, whatever the shell holds. Returns 1, with one line on
-# standard error, when PUBLISH_ADDR is not an IPv4 address.
+# dev/local.env only, whatever the shell holds. Also unsets the shell's COMPOSE_*
+# variables that choose the project, the files or the profiles. Returns 1, with
+# one line on standard error, when PUBLISH_ADDR is mistyped or not an IPv4
+# address.
 #
 # PATCHFLEET_LOCAL_ENV names another file to read instead of dev/local.env. It is
 # for the tests. (Not an argument: a sourced file without one sees the caller's.)
@@ -25,20 +27,28 @@ _compose_local_value() {
     )
 }
 
+# From the list of Compose's pre-defined environment variables. With these set,
+# `down -v` could act on another project, and a plain `up` could start profiles.
+unset COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PATH_SEPARATOR \
+    COMPOSE_ENV_FILES
+
+# Checked before the file is sourced: a line such as `PUBLISH_ADDR= 127.0.0.1`
+# sets nothing, which must not mean the default, and runs `127.0.0.1` as a command.
+_compose_named='^[[:space:]]*(export[[:space:]]+)?PUBLISH_ADDR([^A-Za-z0-9_]|$)'
+_compose_assigned="^[[:space:]]*(export[[:space:]]+)?PUBLISH_ADDR=('[^']*'|\"[^\"]*\"|[^[:space:]'\"]+)[[:space:]]*(#.*)?\$"
+# Not `grep -q`: it can exit early and break the pipe under `pipefail`.
+if [ -f "$_compose_local_env" ] &&
+    grep -E "$_compose_named" "$_compose_local_env" | grep -Ev "$_compose_assigned" >/dev/null; then
+    echo "dev/local.env: write PUBLISH_ADDR=<address> with no spaces around \`=\` and nothing after the address" >&2
+    return 1
+fi
+
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
 unset PUBLISH_ADDR STACKPORT_PORT POSTGRES_PASSWORD
 STACKPORT_PORT=$(_compose_local_value STACKPORT_PORT 8080)
 POSTGRES_PASSWORD=$(_compose_local_value POSTGRES_PASSWORD "")
-PUBLISH_ADDR=$(_compose_local_value PUBLISH_ADDR unset)
-if [ "$PUBLISH_ADDR" = unset ]; then
-    PUBLISH_ADDR=0.0.0.0
-    # A line such as `PUBLISH_ADDR= 127.0.0.1` sets nothing: it must not widen.
-    if [ -f "$_compose_local_env" ] &&
-        grep -Eq '^[[:space:]]*(export[[:space:]]+)?PUBLISH_ADDR' "$_compose_local_env"; then
-        PUBLISH_ADDR=
-    fi
-fi
+PUBLISH_ADDR=$(_compose_local_value PUBLISH_ADDR 0.0.0.0)
 export HOST_UID HOST_GID PUBLISH_ADDR STACKPORT_PORT POSTGRES_PASSWORD
 
 # Four numbers from 0 to 255, without leading zeros.
