@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# The body of `just dev-check`: a smoke check of the four app containers. Needs
+# the local stack (`just up`). With `just dev` running, checks its containers and
+# leaves them; with none of the four there, starts them, checks them and removes
+# them. Never stops or recreates postgres or the emulator.
+# Must work on Linux and macOS (bash 3.2).
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+fail() {
+    echo "just dev-check: $1" >&2
+    exit 1
+}
+
+pass() {
+    echo "dev-check: $1"
+}
+
+for tool in docker curl; do
+    command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed or not on PATH"
+done
+[ -f dev/local.env ] || fail "dev/local.env is missing: run \`just up\`"
+dev/preflight.sh emulator
+. dev/compose-env.sh
+
+services="api worker signer web"
+remove_hint="docker rm -f epoch70-api-1 epoch70-worker-1 epoch70-signer-1 epoch70-web-1"
+# The name of the one-off containers of the refusal checks.
+one_off=epoch70-dev-check
+
+# Unquoted, here and below: one argument per service name.
+existing=$(compose --profile "*" ps --all --services $services) || fail "cannot list the containers"
+running=$(compose --profile "*" ps --services --status running $services) ||
+    fail "cannot list the containers"
+if [ -z "$existing" ]; then
+    own=yes
+elif [ "$(printf '%s\n' "$running" | grep -c .)" -eq 4 ]; then
+    own=
+else
+    fail "only some of the app containers exist and run: stop \`just dev\` first, or run \`$remove_hint\`"
+fi
+
+emulator_started_at() {
+    local id
+    id=$(compose ps -q emulator) && [ -n "$id" ] &&
+        docker inspect --format '{{.State.StartedAt}}' "$id"
+}
+started_at=$(emulator_started_at) || fail "cannot read the emulator's start time"
+
+# See dev/dev.sh: an interrupted `up` can leave containers that appear after the
+# clean-up.
+start_containers() {
+    local pid status stop_requested=
+    trap 'stop_requested=yes' INT TERM HUP
+    set -m
+    compose --profile "*" up -d --no-build --no-deps $services </dev/null &
+    pid=$!
+    set +m
+    while true; do
+        status=0
+        wait "$pid" || status=$?
+        kill -0 "$pid" 2>/dev/null || break
+    done
+    trap 'exit 1' INT TERM HUP
+    [ -z "$stop_requested" ] || exit 1
+    return "$status"
+}
+
+# Set once this script may have created the four.
+created=
+
+remove_app_containers() {
+    compose --profile "*" rm --stop --force $services </dev/null >/dev/null 2>&1
+}
+
+cleanup() {
+    set +e
+    trap '' INT TERM HUP
+    docker rm --force "$one_off" >/dev/null 2>&1
+    if [ -n "$created" ]; then
+        remove_app_containers ||
+            echo "just dev-check: could not remove the containers: run \`$remove_hint\`" >&2
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+if [ -n "$own" ]; then
+    compose --profile "*" build api web
+    # See dev/dev.sh.
+    mkdir -p web/node_modules
+    existing=$(compose --profile "*" ps --all --services $services) || fail "cannot list the containers"
+    [ -z "$existing" ] || fail "stop \`just dev\` first"
+    created=yes
+    start_containers || fail "could not start the containers"
+else
+    pass "checking the containers that are already running"
+fi
+
+address=127.0.0.1
+[ "$PUBLISH_ADDR" = 0.0.0.0 ] || address=$PUBLISH_ADDR
+
+# The status and then the body of GET <url>; fails when nothing answers.
+get() {
+    curl --silent --noproxy '*' --max-time 5 --write-out '\n%{http_code}' "$1"
+}
+
+api_answers() {
+    local out
+    out=$(get "http://$address:3000/healthz") && [ "${out##*$'\n'}" = 200 ]
+}
+
+web_answers() {
+    local out
+    out=$(get "http://$address:5173/") && [ "${out##*$'\n'}" = 200 ] &&
+        [[ $out == *'<div id="root">'* ]]
+}
+
+# Fails, with the containers' output, unless <command> succeeds before the time
+# is up.
+deadline=$((SECONDS + 120))
+wait_for() {
+    local what=$1
+    shift
+    until "$@"; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            compose --profile "*" logs --tail 50 $services >&2 || true
+            fail "$what did not answer within 120 seconds"
+        fi
+        sleep 1
+    done
+    pass "$what answers"
+}
+
+wait_for "GET http://$address:3000/healthz" api_answers
+wait_for "GET http://$address:5173/" web_answers
+
+web_env=$(compose --profile "*" exec -T web env) || fail "cannot read the web container's environment"
+# Names only: a value may be a secret.
+secrets=$(printf '%s\n' "$web_env" | cut -d= -f1 | grep -E '^(DATABASE_URL$|POSTGRES_PASSWORD$|AWS_)' || true)
+[ -z "$secrets" ] || fail "the web container has these variables: $(echo $secrets)"
+pass "the web container has no database or AWS variables"
+
+# Each service must refuse a real AWS endpoint. `run` publishes no port, and the
+# guard exits before anything else happens.
+for service in api worker signer; do
+    status=0
+    errors=$(compose --profile "*" run --rm --no-deps -T --name "$one_off" \
+        -e AWS_ENDPOINT_URL=https://sqs.us-east-1.amazonaws.com "$service" 2>&1 >/dev/null) || status=$?
+    if [ "$status" -ne 2 ] || [[ $errors != *"must be a loopback address"* ]]; then
+        printf '%s\n' "$errors" >&2
+        fail "$service did not refuse a non-loopback AWS_ENDPOINT_URL (exit status $status)"
+    fi
+    pass "$service refuses a non-loopback AWS_ENDPOINT_URL"
+done
+
+if [ -n "$own" ]; then
+    remove_app_containers || fail "could not remove the containers: run \`$remove_hint\`"
+    created=
+    pass "removed the four containers"
+fi
+now=$(emulator_started_at) || fail "cannot read the emulator's start time"
+[ "$now" = "$started_at" ] || fail "the emulator container was restarted"
+dev/preflight.sh emulator
+pass "the emulator was not restarted and answers"
+
+echo "dev-check: ok"

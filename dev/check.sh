@@ -22,3 +22,4 @@ dev/web-deps.sh
 "$just" deny
 npm --prefix web run lint
 npm --prefix web run typecheck
+"$just" dev-check

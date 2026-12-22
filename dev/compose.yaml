@@ -1,7 +1,8 @@
 # The local stack. Start it with `just up`. Scripts call Compose through
 # dev/compose-env.sh, which sets the variables used here.
-# Ports are published on 127.0.0.1 only, except the API's (3000), which is
-# published at PUBLISH_ADDR (by default every interface).
+# Ports are published on 127.0.0.1 only, except the API's (3000) and the
+# dashboard's (5173), which are published at PUBLISH_ADDR (by default every
+# interface).
 name: epoch70
 
 # What dev/emulator.env exports, as fixed values: the calling shell must not be
@@ -100,6 +101,41 @@ services:
   signer:
     <<: *service
     command: ["patchfleet-signer"]
+
+  # The web dev server. On the project network, not the emulator's, and with no
+  # variables and no emulator files: it needs none.
+  web:
+    profiles: ["app"]
+    image: epoch70-web
+    pull_policy: never
+    build:
+      context: ..
+      dockerfile: dev/web/Dockerfile
+    # The host user, which can read the checkout whatever its file modes are.
+    user: "${HOST_UID:?run this through just}:${HOST_GID:?run this through just}"
+    working_dir: /src/web
+    # vite.config.ts keeps a server started on the host on loopback.
+    command: ["/src/node_modules/.bin/vite", "--host", "0.0.0.0"]
+    volumes:
+      # The directory, not single files: saving by rename would break those.
+      - "../web:/src/web:ro"
+    tmpfs:
+      # Hides the host's node_modules, whose native binaries may be for another
+      # system, and takes Vite's cache. The directory must exist on the host:
+      # nothing can be created in the read-only mount above.
+      - /src/web/node_modules:mode=1777
+      - /tmp
+    ports:
+      - "${PUBLISH_ADDR:-0.0.0.0}:5173:5173"
+    healthcheck:
+      # `just dev` shows the addresses once this passes.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   postgres-data:

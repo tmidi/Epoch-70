@@ -35,9 +35,15 @@ seed:
     dev/preflight.sh emulator
     cargo run --locked -p patchfleet-devtool -- seed
 
-# Run the services and the web dev server until Ctrl+C.
+# Run the services and the web dev server as containers until Ctrl+C.
+# [continue]: without it, `just` fails after Ctrl+C even when the script exits 0.
+[continue("SIGHUP", "SIGINT")]
 dev:
     exec dev/dev.sh
+
+# Check the app containers: they answer, hold no secrets and refuse real AWS.
+dev-check:
+    exec dev/dev-check.sh
 
 # Start StackPort, a web console for the emulator, on 127.0.0.1 until Ctrl+C.
 ui:

@@ -396,3 +396,66 @@ fn compose_variables_of_the_calling_shell_are_dropped() {
         assert!(!services(&config).contains_key(name), "{name}");
     }
 }
+
+#[test]
+fn the_web_port_is_published_by_the_web_service() {
+    let config = resolved(&[("PUBLISH_ADDR", "192.0.2.7")]);
+    let ports: Vec<(u64, &str)> = service(&config, "web")["ports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|port| {
+            (
+                port["target"].as_u64().unwrap(),
+                port["host_ip"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(ports, [(5173, "192.0.2.7")]);
+    // And by no other service.
+    assert_eq!(addresses_of(&published(&config), 5173), ["192.0.2.7"]);
+}
+
+#[test]
+fn the_web_container_gets_no_secrets() {
+    let config = resolved(&[("POSTGRES_PASSWORD", "from-the-shell")]);
+    let web = service(&config, "web");
+    for name in web["environment"].as_object().into_iter().flatten() {
+        let name = name.0.as_str();
+        assert!(
+            !["DATABASE_URL", "POSTGRES_PASSWORD"].contains(&name) && !name.starts_with("AWS_"),
+            "{name}"
+        );
+    }
+    assert!(web.get("env_file").is_none(), "env_file");
+    assert_ne!(web["network_mode"], "service:emulator");
+    let sources = workspace().join("web");
+    let volumes = web["volumes"].as_array().unwrap();
+    assert!(!volumes.is_empty());
+    for volume in volumes {
+        assert_eq!(volume["type"], "bind", "{volume}");
+        let source = Path::new(volume["source"].as_str().unwrap());
+        assert!(source.starts_with(&sources), "{volume}");
+        assert_ne!(source, Path::new(&home()), "{volume}");
+        assert_eq!(volume["read_only"], true, "{volume}");
+    }
+    assert_eq!(web["user"], "1000:1000");
+    assert_eq!(web["read_only"], true);
+    assert_eq!(web["cap_drop"], serde_json::json!(["ALL"]));
+    assert_eq!(
+        web["security_opt"],
+        serde_json::json!(["no-new-privileges:true"])
+    );
+}
+
+#[test]
+fn the_web_image_uses_the_pinned_node() {
+    let version = read("web/.nvmrc");
+    let major = version.trim().split('.').next().unwrap();
+    let dockerfile = read("dev/web/Dockerfile");
+    let from = format!("FROM node:{major}.");
+    assert!(
+        dockerfile.lines().any(|line| line.starts_with(&from)),
+        "no line starting with {from}"
+    );
+}
