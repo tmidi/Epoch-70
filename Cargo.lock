@@ -1755,6 +1755,7 @@ version = "0.1.0"
 dependencies = [
  "p256",
  "patchfleet-appenv",
+ "patchfleet-protocol",
  "sha2",
  "thiserror",
  "tokio",

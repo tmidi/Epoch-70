@@ -1,5 +1,7 @@
 //! The signed form of an agent request.
 
+use std::fmt;
+
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
@@ -33,7 +35,7 @@ impl Context {
 }
 
 /// The parts of a request that its signature covers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct SignedParts<'a> {
     /// The HTTP method, signed in upper case.
     pub method: &'a str,
@@ -49,9 +51,45 @@ pub struct SignedParts<'a> {
     pub body: &'a [u8],
 }
 
+/// Shows the lengths of the nonce and the body, never their bytes: a body can
+/// hold a token.
+impl fmt::Debug for SignedParts<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SignedParts")
+            .field("method", &self.method)
+            .field("path_and_query", &self.path_and_query)
+            .field("timestamp", &self.timestamp)
+            .field("nonce_length", &self.nonce.len())
+            .field("host_id", &self.host_id)
+            .field("body_length", &self.body.len())
+            .finish()
+    }
+}
+
+impl SignedParts<'_> {
+    /// True when the parts can be signed so that two different requests never
+    /// share the signed bytes: the method is non-empty ASCII letters once
+    /// upper-cased, the path and query start with `/` and hold no control
+    /// character or space, and the nonce is [`NONCE_BYTES`] long.
+    pub fn is_well_formed(&self) -> bool {
+        let method = self.method.to_ascii_uppercase();
+        !method.is_empty()
+            && method.bytes().all(|byte| byte.is_ascii_uppercase())
+            && self.path_and_query.starts_with('/')
+            && self
+                .path_and_query
+                .chars()
+                .all(|character| !character.is_ascii_control() && character != ' ')
+            && self.nonce.len() == NONCE_BYTES
+    }
+}
+
 /// Why a signature was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyError {
+    /// The signed parts are not well formed, so no signature is checked.
+    #[error("the signed parts are not well formed")]
+    Malformed,
     /// The signature is not 64 bytes.
     #[error("the signature is not 64 bytes")]
     Length,
@@ -88,7 +126,14 @@ pub fn signing_input(context: Context, parts: &SignedParts) -> Vec<u8> {
 }
 
 /// Signs a request. The result is `r` followed by `s`, with a low `s`.
+///
+/// The caller must pass well-formed parts (see [`SignedParts::is_well_formed`]);
+/// a debug build panics otherwise.
 pub fn sign(key: &SigningKey, context: Context, parts: &SignedParts) -> [u8; 64] {
+    debug_assert!(
+        parts.is_well_formed(),
+        "the signed parts are not well formed"
+    );
     let signature: Signature = key.sign(&signing_input(context, parts));
     signature.normalize_s().to_bytes().into()
 }
@@ -96,13 +141,17 @@ pub fn sign(key: &SigningKey, context: Context, parts: &SignedParts) -> [u8; 64]
 /// Checks a signature made by [`sign`].
 ///
 /// A high-S signature is refused here: the P-256 verifier accepts it, which
-/// would give every request a second valid signature.
+/// would give every request a second valid signature. Parts that are not
+/// well formed are refused before any signature is checked.
 pub fn verify(
     key: &VerifyingKey,
     context: Context,
     parts: &SignedParts,
     signature: &[u8],
 ) -> Result<(), VerifyError> {
+    if !parts.is_well_formed() {
+        return Err(VerifyError::Malformed);
+    }
     if signature.len() != SIGNATURE_BYTES {
         return Err(VerifyError::Length);
     }
@@ -362,5 +411,81 @@ mod tests {
             assert!(!timestamp_in_window(timestamp, now), "{timestamp} {now}");
         }
         assert!(timestamp_in_window(i64::MIN, i64::MIN));
+    }
+
+    #[test]
+    fn parts_with_a_newline_in_the_path_are_malformed() {
+        for path_and_query in [
+            "/agent/v1/checkin\n?a=1",
+            "/agent/v1/checkin?a=1\n",
+            "/agent/v1/checkin\r?a=1",
+            "/agent/v1/checkin\0",
+            "/agent/v1/checkin?a=1 b=2",
+            "agent/v1/checkin",
+        ] {
+            let parts = SignedParts {
+                path_and_query,
+                ..parts()
+            };
+            assert!(!parts.is_well_formed(), "{path_and_query:?}");
+        }
+        assert!(parts().is_well_formed());
+    }
+
+    #[test]
+    fn parts_with_a_newline_or_space_in_the_method_are_malformed() {
+        for method in ["PO\nST", "PO ST", "POST\r", "", "PO5T"] {
+            let parts = SignedParts { method, ..parts() };
+            assert!(!parts.is_well_formed(), "{method:?}");
+        }
+        // A lower-case method is upper-cased first, as it always was.
+        let lower_case = SignedParts {
+            method: "post",
+            ..parts()
+        };
+        assert!(lower_case.is_well_formed());
+    }
+
+    #[test]
+    fn a_nonce_of_the_wrong_length_is_malformed() {
+        for nonce in [&[0; NONCE_BYTES - 1][..], &[0; NONCE_BYTES + 1][..]] {
+            let parts = SignedParts { nonce, ..parts() };
+            assert!(!parts.is_well_formed(), "{} bytes", nonce.len());
+        }
+    }
+
+    #[test]
+    fn verify_refuses_malformed_parts_before_checking_the_signature() {
+        use p256::ecdsa::signature::Signer as _;
+
+        let key = key(7);
+        let malformed = SignedParts {
+            path_and_query: "/agent/v1/checkin\n?a=1&b=2",
+            ..parts()
+        };
+        // A signature that is correct over these exact malformed bytes.
+        let signature: Signature = key.sign(&signing_input(Context::Request, &malformed));
+        assert_eq!(
+            verify(
+                key.verifying_key(),
+                Context::Request,
+                &malformed,
+                &signature.to_bytes()
+            ),
+            Err(VerifyError::Malformed)
+        );
+    }
+
+    #[test]
+    fn debug_output_of_signed_parts_never_shows_the_body() {
+        let parts = SignedParts {
+            body: b"token=pfe_SECRET",
+            ..parts()
+        };
+        for text in [format!("{parts:?}"), format!("{parts:#?}")] {
+            assert!(!text.contains("pfe_SECRET"), "{text}");
+            assert!(!text.contains("116, 111, 107"), "{text}");
+            assert!(text.contains("body_length: 16"), "{text}");
+        }
     }
 }

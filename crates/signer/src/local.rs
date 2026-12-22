@@ -13,6 +13,7 @@ use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
 use p256::elliptic_curve::zeroize::Zeroizing;
 use patchfleet_appenv::AppEnv;
+use patchfleet_protocol::encoding::public_key_to_sec1;
 use sha2::{Digest, Sha256};
 
 use crate::{SignError, Signer};
@@ -21,6 +22,11 @@ use crate::{SignError, Signer};
 const KEY_FILE_MODE: u32 = 0o600;
 /// Permission bits that give anyone but the owner access.
 const OTHERS_MODE: u32 = 0o077;
+/// How many temporary names are tried before a new key is refused.
+const TEMPORARY_ATTEMPTS: u64 = 16;
+
+/// Numbers the temporary key files of this process.
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Why the local key could not be used. No variant carries anything read from
 /// the key file.
@@ -44,6 +50,13 @@ pub enum LocalSignerError {
     /// No new key could be made.
     #[error("cannot generate a key")]
     Generate,
+    /// Every temporary name for the key file is taken, by files left from
+    /// earlier runs. Those files are not touched.
+    #[error("cannot write a key: every temporary name {}.<pid>-<n>.tmp is taken; remove the stale files", path.display())]
+    TemporaryNamesTaken {
+        /// The key file.
+        path: PathBuf,
+    },
     /// The key file could not be read or written.
     #[error("cannot use the key file {}: {source}", path.display())]
     Io {
@@ -114,7 +127,7 @@ fn read(mut file: File, path: &Path) -> Result<LocalSigner, LocalSignerError> {
     let key = SigningKey::from_pkcs8_pem(&pem).map_err(|_| LocalSignerError::Invalid {
         path: path.to_owned(),
     })?;
-    let fingerprint: String = Sha256::digest(key.verifying_key().to_sec1_point(false).as_bytes())
+    let fingerprint: String = Sha256::digest(public_key_to_sec1(key.verifying_key()))
         .iter()
         .take(8)
         .map(|byte| format!("{byte:02x}"))
@@ -131,8 +144,6 @@ fn read(mut file: File, path: &Path) -> Result<LocalSigner, LocalSignerError> {
 /// `path`. So `path` never exists half written or readable by others, and
 /// linking, unlike renaming, does not replace a file.
 fn generate(path: &Path) -> Result<(), LocalSignerError> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     let io_error = |source| LocalSignerError::Io {
         path: path.to_owned(),
         source,
@@ -142,19 +153,7 @@ fn generate(path: &Path) -> Result<(), LocalSignerError> {
         .to_pkcs8_pem(LineEnding::LF)
         .map_err(|_| LocalSignerError::Generate)?;
 
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(format!(
-        ".{}-{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = PathBuf::from(temporary);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(KEY_FILE_MODE)
-        .open(&temporary)
-        .map_err(io_error)?;
+    let (mut file, temporary) = create_temporary(path)?;
     let linked = file
         .write_all(pem.as_bytes())
         .and_then(|()| file.sync_all())
@@ -167,15 +166,46 @@ fn generate(path: &Path) -> Result<(), LocalSignerError> {
     linked.and(removed).map_err(io_error)
 }
 
+/// Creates a new private file beside `path`. A name that is taken, perhaps by
+/// a file left by a crashed run, is skipped: only names this process creates
+/// are ever written to.
+fn create_temporary(path: &Path) -> Result<(File, PathBuf), LocalSignerError> {
+    for _ in 0..TEMPORARY_ATTEMPTS {
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = PathBuf::from(temporary);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(KEY_FILE_MODE)
+            .open(&temporary)
+        {
+            Ok(file) => return Ok((file, temporary)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(LocalSignerError::Io {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        }
+    }
+    Err(LocalSignerError::TemporaryNamesTaken {
+        path: path.to_owned(),
+    })
+}
+
 impl Signer for LocalSigner {
     fn key_id(&self) -> &str {
         &self.key_id
     }
 
     fn public_key_sec1(&self) -> [u8; 65] {
-        let mut bytes = [0; 65];
-        bytes.copy_from_slice(self.key.verifying_key().to_sec1_point(false).as_bytes());
-        bytes
+        public_key_to_sec1(self.key.verifying_key())
     }
 
     async fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SignError> {
@@ -198,5 +228,30 @@ mod tests {
         let result = LocalSigner::load_if_local(&path, false);
         assert!(matches!(result, Err(LocalSignerError::NotLocal)));
         assert!(!path.exists(), "the key file was created");
+    }
+
+    #[test]
+    fn a_stale_temporary_file_does_not_block_key_creation() {
+        let path = std::env::temp_dir().join(format!(
+            "patchfleet-signer-stale-{}.pem",
+            std::process::id()
+        ));
+        // The name the next generation tries first, left behind by a crashed run.
+        let mut stale = path.as_os_str().to_owned();
+        stale.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            COUNTER.load(Ordering::Relaxed)
+        ));
+        let stale = PathBuf::from(stale);
+        fs::write(&stale, b"left by a crash").unwrap();
+
+        let result = LocalSigner::load_or_generate(&path, AppEnv::Local);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fs::read(&stale).unwrap(), b"left by a crash");
+        assert!(path.exists(), "the key file was not created");
+
+        fs::remove_file(&stale).unwrap();
+        fs::remove_file(&path).unwrap();
     }
 }
