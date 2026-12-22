@@ -82,6 +82,7 @@ test-unit:
     cargo test --locked -p patchfleet-db -p patchfleet-devtool --lib --bins
     cargo test --locked -p patchfleet-devtool --test refuses_non_loopback
 
+# `just up` must have given the role patchfleet_app its password.
 # Run the database tests against the local Postgres.
 test-db:
     #!/usr/bin/env bash

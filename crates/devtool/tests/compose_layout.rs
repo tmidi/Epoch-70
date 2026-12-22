@@ -778,6 +778,119 @@ fn a_dot_env_file_does_not_configure_compose() {
     assert_eq!(names, ["emulator", "postgres"]);
 }
 
+/// Runs `dev/up.sh` in a scratch checkout whose `dev/local.env` is `local_env`,
+/// with a `docker` that always fails: the script stops before it would touch the
+/// stack. Returns the script's output and the file it leaves.
+fn up_without_docker(name: &str, local_env: Option<&str>) -> (Output, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch_checkout(name);
+    for file in ["up.sh", "preflight.sh", "app-containers.sh"] {
+        std::fs::copy(
+            workspace().join("dev").join(file),
+            root.join("dev").join(file),
+        )
+        .unwrap();
+    }
+    let file = root.join("dev/local.env");
+    if let Some(local_env) = local_env {
+        std::fs::write(&file, local_env).unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+    }
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("docker"), "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(bin.join("docker"), PermissionsExt::from_mode(0o755)).unwrap();
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let output = clean("bash")
+        .arg(root.join("dev/up.sh"))
+        .env("PATH", path)
+        .env("HOME", &root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    (output, file)
+}
+
+/// The value of the only line of `local_env` that sets `name`.
+fn setting<'a>(local_env: &'a str, name: &str) -> &'a str {
+    let values: Vec<_> = local_env
+        .lines()
+        .filter_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        .collect();
+    assert_eq!(values.len(), 1, "{name}");
+    values[0]
+}
+
+/// Fails unless `local_env` has a usable password for `patchfleet_app` and the
+/// URL that goes with it.
+fn assert_app_role_settings(local_env: &str) {
+    let password = setting(local_env, "APP_DATABASE_PASSWORD");
+    assert_eq!(password.len(), 48);
+    assert!(password.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+    assert_eq!(
+        setting(local_env, "APP_DATABASE_URL"),
+        format!("postgres://patchfleet_app:{password}@127.0.0.1:5432/patchfleet")
+    );
+}
+
+#[test]
+fn up_adds_the_app_role_settings_once() {
+    let old = "POSTGRES_PASSWORD=old\n# kept\nSTACKPORT_PORT=8090";
+    // With and without a newline at the end of the file.
+    for (name, before) in [
+        ("up-old-env", format!("{old}\n")),
+        ("up-old-env-no-newline", old.to_owned()),
+    ] {
+        let (output, file) = up_without_docker(name, Some(&before));
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.starts_with(&format!("{old}\nAPP_")), "{name}");
+        assert_app_role_settings(&after);
+        let password = setting(&after, "APP_DATABASE_PASSWORD");
+        for shown in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(shown).contains(password), "{name}");
+        }
+
+        let (_, file) = up_without_docker(name, Some(&after));
+        assert!(std::fs::read_to_string(file).unwrap() == after, "{name}");
+    }
+}
+
+#[test]
+fn up_creates_a_local_env_with_the_app_role_settings() {
+    let (_, file) = up_without_docker("up-new-env", None);
+    let created = std::fs::read_to_string(file).unwrap();
+    assert_app_role_settings(&created);
+    assert_ne!(
+        setting(&created, "APP_DATABASE_PASSWORD"),
+        setting(&created, "POSTGRES_PASSWORD")
+    );
+}
+
+#[test]
+fn up_completes_or_refuses_half_of_the_app_role_settings() {
+    let password = "0123456789abcdef".repeat(3);
+    let line = format!("APP_DATABASE_PASSWORD={password}\n");
+    let (_, file) = up_without_docker("up-password-only", Some(&line));
+    let after = std::fs::read_to_string(file).unwrap();
+    assert!(after.starts_with(&line));
+    assert_app_role_settings(&after);
+
+    for before in [
+        "APP_DATABASE_PASSWORD=secret/pw\n",
+        "APP_DATABASE_URL=postgres://patchfleet_app:secret/pw@127.0.0.1/patchfleet\n",
+    ] {
+        let (output, file) = up_without_docker("up-half", Some(before));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("APP_DATABASE_PASSWORD"), "{stderr}");
+        assert!(!stderr.contains("secret"), "{stderr}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), before);
+    }
+}
+
 #[test]
 fn an_old_or_unknown_docker_engine_is_refused() {
     let check = |version: &str| {

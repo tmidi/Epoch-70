@@ -12,6 +12,37 @@ fail() {
     exit 1
 }
 
+# True when dev/local.env assigns <name>.
+assigned() {
+    LC_ALL=C grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" dev/local.env >/dev/null
+}
+
+# Adds the settings of the database role `patchfleet_app` to a dev/local.env that
+# lacks them: a new one, or one from before the role existed. Only appends, which
+# keeps the file's mode and other lines. Never prints a value.
+add_app_role_settings() {
+    local app_password lines newline=
+    if assigned APP_DATABASE_PASSWORD; then
+        ! assigned APP_DATABASE_URL || return 0
+        # In a bash of its own: nothing else from the file reaches this script.
+        app_password=$("$BASH" -euc '. dev/local.env >/dev/null; printf %s "$APP_DATABASE_PASSWORD"')
+        [[ $app_password =~ ^[0-9a-f]{32,128}$ ]] ||
+            fail "APP_DATABASE_PASSWORD in dev/local.env must be 32 to 128 lower-case hexadecimal digits: delete the line and run \`just up\` again"
+        lines=
+    else
+        ! assigned APP_DATABASE_URL ||
+            fail "dev/local.env has APP_DATABASE_URL without APP_DATABASE_PASSWORD: delete the line and run \`just up\` again"
+        app_password=$(openssl rand -hex 24)
+        lines="APP_DATABASE_PASSWORD=$app_password"$'\n'
+    fi
+    lines=${lines}APP_DATABASE_URL=postgres://patchfleet_app:$app_password@127.0.0.1:5432/patchfleet
+    # The last line may lack its newline. The substitution drops a newline, so
+    # it is empty when the file ends with one.
+    [ -z "$(tail -c 1 dev/local.env)" ] || newline=$'\n'
+    printf '%s%s\n' "$newline" "$lines" >>dev/local.env
+    echo "Added the settings of the database role patchfleet_app to dev/local.env"
+}
+
 for tool in docker cargo openssl curl; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed or not on PATH"
 done
@@ -39,6 +70,7 @@ fi
 
 # Stops here on a dev/local.env it cannot use, before Docker runs.
 . dev/compose-env.sh
+add_app_role_settings
 . dev/app-containers.sh
 docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not installed"
 docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it running, and may you use it?"

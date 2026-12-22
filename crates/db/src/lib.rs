@@ -1,10 +1,13 @@
 //! Migrations, tenant-scoped transactions and queries. Filled from Milestone 1.
 
+#[cfg(feature = "testing")]
+pub mod testing;
+
 use std::str::FromStr;
 
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Connection, PgConnection};
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 
 /// The files in `migrations/`, embedded at build time.
 static MIGRATOR: Migrator = sqlx::migrate!();
@@ -14,6 +17,9 @@ const MIGRATIONS_TABLE: &str = "_sqlx_migrations";
 
 /// SQLSTATE `invalid_password`.
 const INVALID_PASSWORD: &str = "28P01";
+
+/// The advisory lock held while the role `patchfleet_app` is changed.
+const APP_ROLE_LOCK: i64 = 0x7066_5f61_7070_0000;
 
 /// Why a database operation failed.
 ///
@@ -29,6 +35,10 @@ pub enum DbError {
     Connect(String),
     #[error("migration failed: {0}")]
     Migration(String),
+    #[error("the password of patchfleet_app must be 32 to 128 lower-case hexadecimal digits")]
+    UnsuitablePassword,
+    #[error("cannot set the password of patchfleet_app: {0}")]
+    SetPassword(String),
 }
 
 /// Applies the migrations that the database does not have yet and returns how
@@ -44,6 +54,52 @@ pub async fn migrate(database_url: &str) -> Result<usize, DbError> {
     // The migrations are committed; failing to say goodbye changes nothing.
     let _ = connection.close().await;
     Ok(applied)
+}
+
+/// Lets `patchfleet_app`, the role the services connect as, log in with
+/// `password`: 32 to 128 lower-case hexadecimal digits. The owner's connection
+/// must be allowed to change the role.
+pub async fn set_app_role_password(owner_url: &str, password: &str) -> Result<(), DbError> {
+    // `ALTER ROLE` takes no parameters, so the password becomes part of the
+    // statement: nothing that could end the quoted string may pass.
+    let is_hex = |byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    if !(32..=128).contains(&password.len()) || !password.bytes().all(is_hex) {
+        return Err(DbError::UnsuitablePassword);
+    }
+    let options = PgConnectOptions::from_str(owner_url)
+        .map_err(|_| DbError::InvalidUrl)?
+        // Or `sqlx` would log the statement, password included.
+        .disable_statement_logging();
+    let mut connection = PgConnection::connect_with(&options)
+        .await
+        .map_err(connect_error)?;
+    alter_app_role(&mut connection, password)
+        .await
+        .map_err(|error| DbError::SetPassword(error.to_string()))?;
+    // Committed; failing to say goodbye changes nothing.
+    let _ = connection.close().await;
+    Ok(())
+}
+
+async fn alter_app_role(connection: &mut PgConnection, password: &str) -> Result<(), sqlx::Error> {
+    let mut tx = connection.begin().await?;
+    // Two changes of one role at the same time fail with "tuple concurrently
+    // updated".
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(APP_ROLE_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    // On its own and first: a missing role or right shows here, before the server
+    // sees the password. It writes failed statements to its log.
+    sqlx::query("ALTER ROLE patchfleet_app LOGIN")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(AssertSqlSafe(format!(
+        "ALTER ROLE patchfleet_app PASSWORD '{password}'"
+    )))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 async fn apply_pending(

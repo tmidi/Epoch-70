@@ -32,14 +32,20 @@ fn migrate() -> ExitCode {
         eprintln!("DATABASE_URL is not set: run `just up`");
         return ExitCode::FAILURE;
     };
+    let Ok(app_password) = std::env::var("APP_DATABASE_PASSWORD") else {
+        eprintln!("APP_DATABASE_PASSWORD is not set: run `just up`");
+        return ExitCode::FAILURE;
+    };
     let Some(runtime) = runtime() else {
         return ExitCode::FAILURE;
     };
-    match runtime.block_on(patchfleet_db::migrate(&database_url)) {
-        Ok(applied) => {
-            println!("{}", applied_message(applied));
-            ExitCode::SUCCESS
-        }
+    let result = runtime.block_on(async {
+        let applied = patchfleet_db::migrate(&database_url).await?;
+        println!("{}", applied_message(applied));
+        patchfleet_db::set_app_role_password(&database_url, &app_password).await
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             if matches!(error, DbError::PasswordRejected) {

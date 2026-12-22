@@ -7,10 +7,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Throw-away databases for the tests of this crate and others. Never for a service.
+testing = ["dep:tokio"]
+
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+# This crate's own tests use its `testing` module.
+patchfleet-db = { path = ".", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 uuid = { version = "1.29.3", default-features = false, features = ["v4", "std"] }
 
 [dependencies]
 sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio"] }
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"], optional = true }

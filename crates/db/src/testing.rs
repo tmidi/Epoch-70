@@ -1,0 +1,121 @@
+//! A migrated throw-away database for tests. Needs `just up`.
+//!
+//! Hands out URLs only: a test opens its own connections.
+
+use std::error::Error;
+use std::str::FromStr;
+use std::sync::OnceLock;
+
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
+
+/// Held while leftovers are dropped and a new database gets its first connection,
+/// so that no other test process takes the new one for a leftover.
+const CREATION_LOCK: i64 = 0x7066_5f74_6573_7400;
+
+/// One database, shared by every test of a test process. Tests keep apart by
+/// creating their own tenants.
+pub struct TestDatabase {
+    owner_url: String,
+    app_url: String,
+}
+
+impl TestDatabase {
+    /// The database of this process, created and migrated on the first call.
+    /// A later test run drops it.
+    ///
+    /// # Panics
+    ///
+    /// When `DATABASE_URL` or `APP_DATABASE_URL` is missing or does not work.
+    pub fn shared() -> &'static TestDatabase {
+        static SHARED: OnceLock<TestDatabase> = OnceLock::new();
+        SHARED.get_or_init(|| {
+            // On a thread of its own: the caller may be inside an async runtime,
+            // which cannot wait for another one.
+            let created = std::thread::spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?
+                    .block_on(create())
+                    .map_err(|error| error.to_string())
+            })
+            .join();
+            match created {
+                Ok(Ok(database)) => database,
+                Ok(Err(error)) => panic!("cannot create a test database: {error}"),
+                Err(_) => panic!("cannot create a test database"),
+            }
+        })
+    }
+
+    /// Connects as the owner of the tables: to set rows up.
+    pub fn owner_url(&self) -> &str {
+        &self.owner_url
+    }
+
+    /// Connects as `patchfleet_app`, as the services do.
+    pub fn app_url(&self) -> &str {
+        &self.app_url
+    }
+}
+
+async fn create() -> Result<TestDatabase, Box<dyn Error>> {
+    let owner = options("DATABASE_URL")?;
+    let app = options("APP_DATABASE_URL")?;
+
+    let mut admin = PgConnection::connect_with(&owner).await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(CREATION_LOCK)
+        .execute(&mut admin)
+        .await?;
+    drop_leftovers(&mut admin).await?;
+    let name: String = sqlx::query_scalar(
+        "SELECT 'pf_test_' || $1 || '_' || left(replace(gen_random_uuid()::text, '-', ''), 8)",
+    )
+    .bind(std::process::id().to_string())
+    .fetch_one(&mut admin)
+    .await?;
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&mut admin)
+        .await?;
+
+    let owner = owner.database(&name);
+    // Never closed: it marks the database as in use until this process ends.
+    std::mem::forget(PgConnection::connect_with(&owner).await?);
+    // Closing the connection frees the lock.
+    admin.close().await?;
+
+    let owner_url = owner.to_url_lossy().to_string();
+    crate::migrate(&owner_url).await?;
+    Ok(TestDatabase {
+        owner_url,
+        app_url: app.database(&name).to_url_lossy().to_string(),
+    })
+}
+
+/// Drops the databases of test processes that have ended.
+async fn drop_leftovers(admin: &mut PgConnection) -> Result<(), sqlx::Error> {
+    let leftovers: Vec<String> = sqlx::query_scalar(
+        r"SELECT datname::text FROM pg_database
+          WHERE datname ~ '^pf_test_[0-9a-f_]+$'
+            AND NOT EXISTS (SELECT FROM pg_stat_activity a WHERE a.datid = pg_database.oid)",
+    )
+    .fetch_all(&mut *admin)
+    .await?;
+    for name in leftovers {
+        // Fails when the database got a connection or was dropped since. Then it
+        // is not a leftover.
+        let _ = sqlx::query(AssertSqlSafe(format!("DROP DATABASE IF EXISTS {name}")))
+            .execute(&mut *admin)
+            .await;
+    }
+    Ok(())
+}
+
+fn options(variable: &str) -> Result<PgConnectOptions, String> {
+    let url = std::env::var(variable)
+        .map_err(|_| format!("{variable} is not set: run `just up` and use `just test`"))?;
+    // The parser's message may quote parts of the URL.
+    PgConnectOptions::from_str(&url).map_err(|_| format!("{variable} is not a PostgreSQL URL"))
+}

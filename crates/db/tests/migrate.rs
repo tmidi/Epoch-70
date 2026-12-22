@@ -1,8 +1,10 @@
 //! Runs the migrations against the local Postgres. Needs `just up`.
 
 use std::error::Error;
+use std::str::FromStr;
 
-use patchfleet_db::{DbError, migrate};
+use patchfleet_db::{DbError, migrate, set_app_role_password};
+use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 /// What `migrate_twice_applies_once` saw in the scratch database.
@@ -62,7 +64,7 @@ async fn migrate_twice_applies_once() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         observed?,
         Observed {
-            first_run: 1,
+            first_run: 2,
             second_run: 0,
             public_can_create: false,
             public_can_use: false,
@@ -97,4 +99,64 @@ async fn an_unparsable_url_is_reported_without_revealing_it() {
     };
     let both = format!("{error} {error:?}");
     assert!(!both.contains("secret"), "{both}");
+}
+
+/// A variable that `just test-db` takes from `dev/local.env`.
+fn variable(name: &str) -> String {
+    let Ok(value) = std::env::var(name) else {
+        panic!("{name} is not set: run 'just up' and use 'just test'");
+    };
+    value
+}
+
+/// `just up` has given the role its password.
+#[tokio::test]
+async fn the_app_role_logs_in_with_the_configured_password() -> Result<(), Box<dyn Error>> {
+    let mut connection = PgConnection::connect(&variable("APP_DATABASE_URL")).await?;
+    let role: String = sqlx::query_scalar("SELECT session_user::text")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(role, "patchfleet_app");
+
+    let wrong = PgConnectOptions::from_str(&variable("APP_DATABASE_URL"))?.password("wrong");
+    let Err(sqlx::Error::Database(error)) = PgConnection::connect_with(&wrong).await else {
+        panic!("a wrong password was accepted");
+    };
+    assert_eq!(error.code().as_deref(), Some("28P01"));
+    Ok(())
+}
+
+/// Two `just up` at the same moment must not fail on each other's change.
+#[tokio::test]
+async fn the_app_role_password_can_be_set_at_the_same_time() -> Result<(), Box<dyn Error>> {
+    let owner_url = variable("DATABASE_URL");
+    // The configured one: the role is shared with everything else on the server.
+    let password = variable("APP_DATABASE_PASSWORD");
+    let set = || set_app_role_password(&owner_url, &password);
+    let (a, b, c, d) = tokio::join!(set(), set(), set(), set());
+    a.and(b).and(c).and(d)?;
+    PgConnection::connect(&variable("APP_DATABASE_URL")).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unsuitable_app_role_password_is_refused_without_revealing_it() {
+    // Refused before any connection: nothing listens on this port.
+    let nowhere = "postgres://postgres@127.0.0.1:1/patchfleet";
+    let long = "a".repeat(129);
+    for password in [
+        "",
+        "abcdef0123456789abcdef012345678",
+        "ABCDEF0123456789ABCDEF0123456789",
+        "abcdef0123456789abcdef0123456789' SUPERUSER --",
+        "abcdef0123456789abcdef0123456789\n",
+        &long,
+    ] {
+        let Err(error) = set_app_role_password(nowhere, password).await else {
+            panic!("accepted {password:?}");
+        };
+        assert!(matches!(error, DbError::UnsuitablePassword), "{error:?}");
+        let both = format!("{error} {error:?}");
+        assert!(password.is_empty() || !both.contains(password), "{both}");
+    }
 }

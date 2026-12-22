@@ -51,12 +51,19 @@ page with a heading that does not call the API yet.
 The first `just dev`, `just check` and `just ui` build container images, which
 takes a few minutes.
 
-The first `just up` creates `dev/local.env`. It is Git-ignored and holds the
-local database password, `DATABASE_URL`, `STACKPORT_PORT` and `PUBLISH_ADDR`.
+The first `just up` creates `dev/local.env`. It is Git-ignored and holds:
+
+| Setting | Meaning |
+|---|---|
+| `POSTGRES_PASSWORD`, `DATABASE_URL` | The database owner: for `devtool migrate` and the tests |
+| `APP_DATABASE_PASSWORD`, `APP_DATABASE_URL` | `patchfleet_app`, the role for the services. It owns no table and sees one tenant at a time. `just up` adds both to a file that lacks them and gives the role the password |
+| `STACKPORT_PORT` | StackPort's port |
+| `PUBLISH_ADDR` | Where the API and the dashboard are published |
+
 **The default, `PUBLISH_ADDR=0.0.0.0`, lets other devices reach the API and the
 dashboard** (see [Access from the local network](#access-from-the-local-network)).
-A `dev/local.env` without the line means the same. The password is also stored in
-the database volume. If you delete the file while the volume exists, run
+A `dev/local.env` without the line means the same. `POSTGRES_PASSWORD` is also
+stored in the database volume. If you delete the file while the volume exists, run
 `just reset`.
 
 In a checkout from before 2026-12-22, run `just up` once first: it recreates the
