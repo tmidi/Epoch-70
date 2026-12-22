@@ -51,4 +51,5 @@ lines of spec section 4: "publish ports on `127.0.0.1` only", "run `api`,
 - The API and the dashboard are plain HTTP on the network.
 - From a container the database host is `postgres`, not `127.0.0.1`. No service
   has a `DATABASE_URL` yet.
-- `just check` builds the container images, so CI builds them too.
+- `just check` builds the services and web images, and CI runs `just up` first,
+  which builds the emulator's. CI does not build StackPort's image.

@@ -26,8 +26,11 @@ in section 6 of [the spec](spec.md).
   `signer` and StackPort is the emulator's (`~/.aws/emulator`), read-only. The
   `web` container mounts only `web/`, read-only, gets no database or AWS
   variables, and has a network of its own, so it cannot connect to Postgres or
-  the emulator's network by container address. The emulator and Postgres
-  containers are not restricted in this way.
+  the emulator's network by container address.
+- The emulator container runs as the host user and mounts `~/.aws/emulator`
+  read-write; it has no read-only root file system, no capability drop and no
+  `no-new-privileges`. The Postgres container has none of these three and no
+  `user` setting; it mounts only its data volume.
 - The emulator package is version-pinned and its signature checked.
 - `PUBLIC` has no rights on the database schema.
 
@@ -40,8 +43,10 @@ describes the planned system.
 has no TLS; `devtool` and the tests connect as the `postgres` superuser (the
 services do not use the database yet); other programs on the developer machine
 can reach the local ports; other devices can reach the API and the dashboard, and
-a flaw in the Vite dev server would be open to them; the `web` container can
-still reach the internet and the ports that the host publishes to the network.
+a flaw in the Vite dev server would be open to them; the `web` container's own
+network does not block outgoing connections, so the configuration allows it to
+reach the internet (not probed) and the ports that the host publishes to the
+network (it reached the API's through the host).
 
 ## Assets
 

@@ -19,7 +19,7 @@ The plan is in [docs/spec.md](docs/spec.md), the security view in
 | `just` | `cargo install --locked just` | 1.60.0 |
 | `cargo-deny` | `cargo install --locked cargo-deny`; for `just check` | 0.22.3 |
 | Node | Version in `web/.nvmrc` (`26`); for `test` and `check` | 26.15.1 |
-| `openssl`, `curl` | `just up` uses both; `dev`, `dev-check` and `ui` use `curl` | |
+| `openssl`, `curl` | `just up` uses both; `dev`, `dev-check`, `ui` and `ui-check` use `curl` | |
 
 The services, the web dev server and StackPort run in containers. `just dev`
 needs no Rust or Node on the host, and no Python is needed.
@@ -84,7 +84,7 @@ Other recipes:
 | `just test-db` / `just test-emulator` | `db` tests / `devtool` tests against the stack |
 | `just fmt` / `just lint` / `just deny` | One check each |
 | `just ui-check` | Fails unless StackPort lists the seeded queue and bucket |
-| `just dev-check` | Checks the app containers: the API and dashboard answer, the web container has no database or AWS variables, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; otherwise it starts its own and removes them |
+| `just dev-check` | Checks the app containers: the API and dashboard answer, the web container has no database or AWS variables, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; with none of the four there, it starts its own and removes them; in any other case (some missing or not running) it fails |
 
 Ctrl+C or closing the terminal ends `just dev` and `just ui` with status 0.
 SIGTERM sent to the `just` process itself makes `just` exit 143, although the
@@ -105,8 +105,11 @@ so ports 3000 and 8080 are published by the emulator container: Docker holds
 them from `just up` on, even when nothing answers.
 
 `STACKPORT_PORT` must be from 1024 to 65535 and not 3000, 5173, 5432 or 9297.
-Changing it or `PUBLISH_ADDR` takes effect at the next `just up`, which replaces
-the emulator container and seeds it again; what was in the emulator is lost.
+Changing it or `PUBLISH_ADDR` needs `just up`, which replaces the emulator
+container and seeds it again; what was in the emulator is lost. Port 5173 is
+published by the `web` container, so it follows a new `PUBLISH_ADDR` at the next
+`just dev`, even without `just up`. Port 3000 stays on the old address until
+`just up`.
 
 ## Access from the local network
 
@@ -157,8 +160,8 @@ again), then restart `just dev`. Messages such as
 instead set another `STACKPORT_PORT` in `dev/local.env`. `just dev` names port
 5173; the dev server does not move to another port.
 
-**`just dev` or `just ui` stops with "is gone, not by this ..." after `just up`.**
-`just up` replaced the emulator, so it removed the containers that shared its
+**`just dev` or `just ui` stops with "... is gone, not by this ..." or "... was
+stopped, not by this ..." after `just up`.** `just up` replaced the emulator, so it removed the containers that shared its
 network. It prints a line saying so. Start `just dev` or `just ui` again.
 
 **"app containers are already running".** Another `just dev` runs, or one was
@@ -191,7 +194,7 @@ and run it on the emulator's network, published on 127.0.0.1 only.
 
 It was run as a container on the development machine on 2026-12-22 against AWS
 Emulator 1.0.1354. `just ui-check` exited 0 and listed the seeded queue and
-bucket, and `just ui` listened on 127.0.0.1 only, with TLS verification on.
+bucket, and `just ui` was published on 127.0.0.1 only, with TLS verification on.
 [Decision 0004](docs/decisions/0004-stackport-pairing.md) has the details. Port
 8080 was taken on that machine, so `STACKPORT_PORT` is set to 8090 there.
 
