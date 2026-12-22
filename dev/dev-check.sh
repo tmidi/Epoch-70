@@ -23,15 +23,14 @@ done
 [ -f dev/local.env ] || fail "dev/local.env is missing: run \`just up\`"
 dev/preflight.sh emulator
 . dev/compose-env.sh
+. dev/app-containers.sh
 
-services="api worker signer web"
-remove_hint="docker rm -f epoch70-api-1 epoch70-worker-1 epoch70-signer-1 epoch70-web-1"
 # The name of the one-off containers of the refusal checks.
 one_off=epoch70-dev-check
 
 # Unquoted, here and below: one argument per service name.
-existing=$(compose --profile "*" ps --all --services $services) || fail "cannot list the containers"
-running=$(compose --profile "*" ps --services --status running $services) ||
+existing=$(compose --profile "*" ps --all --services $app_services) || fail "cannot list the containers"
+running=$(compose --profile "*" ps --services --status running $app_services) ||
     fail "cannot list the containers"
 if [ -z "$existing" ]; then
     own=yes
@@ -48,39 +47,25 @@ emulator_started_at() {
 }
 started_at=$(emulator_started_at) || fail "cannot read the emulator's start time"
 
-# See dev/dev.sh: an interrupted `up` can leave containers that appear after the
-# clean-up.
-start_containers() {
-    local pid status stop_requested=
-    trap 'stop_requested=yes' INT TERM HUP
-    set -m
-    compose --profile "*" up -d --no-build --no-deps $services </dev/null &
-    pid=$!
-    set +m
-    while true; do
-        status=0
-        wait "$pid" || status=$?
-        kill -0 "$pid" 2>/dev/null || break
-    done
-    trap 'exit 1' INT TERM HUP
-    [ -z "$stop_requested" ] || exit 1
-    return "$status"
-}
-
 # Set once this script may have created the four.
 created=
 
-remove_app_containers() {
-    compose --profile "*" rm --stop --force $services </dev/null >/dev/null 2>&1
-}
-
 cleanup() {
+    local pid removed=yes
     set +e
     trap '' INT TERM HUP
-    docker rm --force "$one_off" >/dev/null 2>&1
+    # In its own process group, as in remove_app_containers.
+    set -m
+    docker rm --force "$one_off" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    set +m
+    wait "$pid"
     if [ -n "$created" ]; then
-        remove_app_containers ||
-            echo "just dev-check: could not remove the containers: run \`$remove_hint\`" >&2
+        remove_app_containers || removed=
+    fi
+    if [ -z "$removed" ]; then
+        echo "just dev-check: could not remove the containers: run \`$remove_hint\`" >&2
+        exit 1
     fi
 }
 trap cleanup EXIT
@@ -90,10 +75,10 @@ if [ -n "$own" ]; then
     compose --profile "*" build api web
     # See dev/dev.sh.
     mkdir -p web/node_modules
-    existing=$(compose --profile "*" ps --all --services $services) || fail "cannot list the containers"
+    existing=$(compose --profile "*" ps --all --services $app_services) || fail "cannot list the containers"
     [ -z "$existing" ] || fail "stop \`just dev\` first"
     created=yes
-    start_containers || fail "could not start the containers"
+    start_app_containers 1 || fail "could not start the containers"
 else
     pass "checking the containers that are already running"
 fi
@@ -125,7 +110,7 @@ wait_for() {
     shift
     until "$@"; do
         if [ "$SECONDS" -ge "$deadline" ]; then
-            compose --profile "*" logs --tail 50 $services >&2 || true
+            compose --profile "*" logs --tail 50 $app_services >&2 || true
             fail "$what did not answer within 120 seconds"
         fi
         sleep 1
@@ -136,6 +121,24 @@ wait_for() {
 wait_for "GET http://$address:3000/healthz" api_answers
 wait_for "GET http://$address:5173/" web_answers
 
+# The body of GET <path> on the dev server; fails unless it is JavaScript served
+# with 200. A missing module can be answered with index.html and 200.
+javascript() {
+    local out
+    out=$(curl --silent --noproxy '*' --max-time 30 --write-out '\n%{http_code} %{content_type}' \
+        "http://$address:5173$1") || return 1
+    [[ ${out##*$'\n'} == "200 "*javascript* ]] || return 1
+    printf '%s\n' "${out%$'\n'*}"
+}
+
+# index.html is static: that it is served says nothing about the modules, above
+# all the dependencies, which are outside Vite's root.
+entry=$(javascript /src/main.tsx) || fail "the dev server does not serve /src/main.tsx"
+dependency=$(printf '%s\n' "$entry" | grep -E '^import ' | grep -oE '"/(node_modules|@fs)/[^"]*"' |
+    head -n 1 | tr -d '"') || fail "/src/main.tsx imports no dependency"
+javascript "$dependency" >/dev/null || fail "the dev server does not serve $dependency"
+pass "/src/main.tsx and a dependency it imports are served"
+
 web_env=$(compose --profile "*" exec -T web env) || fail "cannot read the web container's environment"
 # Names only: a value may be a secret.
 secrets=$(printf '%s\n' "$web_env" | cut -d= -f1 | grep -E '^(DATABASE_URL$|POSTGRES_PASSWORD$|AWS_)' || true)
@@ -143,20 +146,34 @@ secrets=$(printf '%s\n' "$web_env" | cut -d= -f1 | grep -E '^(DATABASE_URL$|POST
 pass "the web container has no database or AWS variables"
 
 # Each service must refuse a real AWS endpoint. `run` publishes no port, and the
-# guard exits before anything else happens.
+# guard exits before anything else happens. Detached and watched: a service that
+# did not refuse would otherwise keep running, with that endpoint.
 for service in api worker signer; do
-    status=0
-    errors=$(compose --profile "*" run --rm --no-deps -T --name "$one_off" \
-        -e AWS_ENDPOINT_URL=https://sqs.us-east-1.amazonaws.com "$service" 2>&1 >/dev/null) || status=$?
+    run_shielded 1 compose --profile "*" run --detach --no-deps -T --name "$one_off" \
+        -e AWS_ENDPOINT_URL=https://sqs.us-east-1.amazonaws.com "$service" >/dev/null ||
+        fail "could not run $service"
+    limit=$((SECONDS + 30))
+    while true; do
+        state=$(docker inspect --format '{{.State.Status}}' "$one_off") || fail "cannot inspect $one_off"
+        [ "$state" != exited ] || break
+        [ "$SECONDS" -lt "$limit" ] ||
+            fail "$service did not refuse a non-loopback AWS_ENDPOINT_URL: still $state after 30 seconds"
+        sleep 1
+    done
+    status=$(docker inspect --format '{{.State.ExitCode}}' "$one_off") || fail "cannot inspect $one_off"
+    errors=$(docker logs "$one_off" 2>&1 >/dev/null) || fail "cannot read the output of $one_off"
     if [ "$status" -ne 2 ] || [[ $errors != *"must be a loopback address"* ]]; then
         printf '%s\n' "$errors" >&2
         fail "$service did not refuse a non-loopback AWS_ENDPOINT_URL (exit status $status)"
     fi
+    docker rm "$one_off" >/dev/null || fail "cannot remove $one_off"
     pass "$service refuses a non-loopback AWS_ENDPOINT_URL"
 done
 
 if [ -n "$own" ]; then
+    trap '' INT TERM HUP
     remove_app_containers || fail "could not remove the containers: run \`$remove_hint\`"
+    trap 'exit 1' INT TERM HUP
     created=
     pass "removed the four containers"
 fi

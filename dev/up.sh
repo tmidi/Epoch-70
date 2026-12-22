@@ -53,19 +53,27 @@ for port in 5432 9297 3000; do
     fi
 done
 
+# The emulator's container before `up`, running or not; empty the first time.
+emulator_before=$(compose ps --all --quiet emulator)
+
 compose up -d --build --wait
 
-# That leaves the containers of the app and ui profiles alone, also the ones cut
-# off because the emulator, whose network they share, was replaced (`depends_on`
-# does not reach them). Naming the running ones makes Compose recreate those, and
-# only those. --no-deps: this step never touches the emulator or Postgres.
+# The containers of the app and ui profiles share the emulator's network: a new
+# emulator cuts them off. Each belongs to a command in the foreground that
+# watches it (`just dev`, `just dev-check`, `just ui`), so they are removed, not
+# recreated behind its back.
 # --orphans=false: `ps` also lists containers of services since removed from the
-# file, and naming one in `up` fails.
-running=$(compose --profile "*" ps --services --status running --orphans=false)
-others=$(printf '%s\n' "$running" | grep -vxE 'emulator|postgres' || true)
-if [ -n "$others" ]; then
-    # Unquoted: one argument per service name.
-    compose --profile "*" up -d --no-build --no-deps --wait $others
+# file, and naming one fails.
+if [ -n "$emulator_before" ] && [ "$(compose ps --all --quiet emulator)" != "$emulator_before" ]; then
+    running=$(compose --profile "*" ps --services --status running --orphans=false)
+    others=$(printf '%s\n' "$running" | grep -vxE 'emulator|postgres' || true)
+    if [ -n "$others" ]; then
+        # Unquoted: one argument per service name. Its owner may be removing the
+        # same containers at this moment, which fails: then once more.
+        compose --profile "*" rm --stop --force $others >/dev/null 2>&1 ||
+            { sleep 2; compose --profile "*" rm --stop --force $others; }
+        echo "just up: the emulator was replaced, so its app containers were removed: start \`just dev\` (or \`just ui\`) again"
+    fi
 fi
 
 compose exec -T emulator aws-emulator -v
