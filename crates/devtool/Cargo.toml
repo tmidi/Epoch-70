@@ -21,4 +21,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
+p256.workspace = true
 tokio = { workspace = true, features = ["macros"] }
+uuid.workspace = true

@@ -7,32 +7,16 @@
 // `allow-unwrap-in-tests` does not reach the helper functions of this file.
 #![allow(clippy::unwrap_used)]
 
+mod support;
+
 use std::future::Future;
 
 use aws_config::SdkConfig;
 use aws_sdk_kms::types::{KeySpec, KeyUsageType};
 use aws_sdk_sqs::types::QueueAttributeName;
 use patchfleet_devtool::{Outcome, SeedReport, seed};
-use rand::TryRng;
-use rand::rngs::SysRng;
 use serde_json::{Value, json};
-
-const HINT: &str = "run `just up`, then `just test-emulator`";
-
-async fn config() -> SdkConfig {
-    let env =
-        patchfleet_appenv::check_process_env().unwrap_or_else(|error| panic!("{error}: {HINT}"));
-    patchfleet_appenv::aws::aws_sdk_config(&env)
-        .await
-        .unwrap_or_else(|error| panic!("{error}: {HINT}"))
-}
-
-fn s3_client(cfg: &SdkConfig) -> aws_sdk_s3::Client {
-    let config = aws_sdk_s3::config::Builder::from(cfg)
-        .force_path_style(true)
-        .build();
-    aws_sdk_s3::Client::from_conf(config)
-}
+use support::{s3_client, schedule_key_deletion};
 
 /// Runs `test` with a fresh prefix and cleans up after it, also when it fails.
 async fn with_prefix<F, Fut>(test: F)
@@ -40,18 +24,11 @@ where
     F: FnOnce(SdkConfig, String) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let cfg = config().await;
-    let mut random = [0; 4];
-    SysRng.try_fill_bytes(&mut random).unwrap();
-    let prefix = format!("pf-test-{:08x}", u32::from_le_bytes(random));
-
-    let result = tokio::spawn(test(cfg.clone(), prefix.clone())).await;
-    let left_behind = clean_up(&cfg, &prefix).await;
-
-    if let Err(error) = result {
-        std::panic::resume_unwind(error.into_panic());
-    }
-    assert!(left_behind.is_empty(), "not cleaned up: {left_behind:?}");
+    support::with_prefix(
+        test,
+        |cfg, prefix| async move { clean_up(&cfg, &prefix).await },
+    )
+    .await;
 }
 
 /// Deletes the queues, bucket, secret and key alias, schedules the key for
@@ -117,14 +94,7 @@ async fn clean_up_key(cfg: &SdkConfig, prefix: &str, left_behind: &mut Vec<Strin
     if kms.delete_alias().alias_name(&alias).send().await.is_err() {
         left_behind.push(alias);
     }
-    if kms
-        .schedule_key_deletion()
-        .key_id(&key_id)
-        .pending_window_in_days(7)
-        .send()
-        .await
-        .is_err()
-    {
+    if !schedule_key_deletion(&kms, &key_id).await {
         left_behind.push(format!("key {key_id}"));
     }
 }
