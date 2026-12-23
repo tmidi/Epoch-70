@@ -172,20 +172,30 @@ async fn one_tenant_cannot_list_or_revoke_anothers_token() {
     let app = TestApp::new().await;
     let (tenant, session) = admin(&app).await;
     let (_, stranger) = admin(&app).await;
+    // The older one comes after the newer one's ID in the list.
+    create(&app, &session, json!({})).await;
     let id = create(&app, &session, json!({})).await["id"].clone();
     let path = format!("{TOKENS}/{}", id.as_str().unwrap());
     let entries = app.audit_entries(tenant.id).await.len();
 
     assert_eq!(list(&app, &stranger, "").await["items"], json!([]));
-    // Another tenant's ID as the cursor opens nothing either.
-    let cursor = b64url_encode(&[0xff; 16]);
-    let page = list(&app, &stranger, &format!("?cursor={cursor}")).await;
-    assert_eq!(page["items"], json!([]));
+    // Nor does a cursor open anything: one that every ID comes after, and the ID of
+    // the other tenant's newer token.
+    let newer: Uuid = id.as_str().unwrap().parse().unwrap();
+    for (cursor, own) in [([0xff; 16], 2), (newer.into_bytes(), 1)] {
+        let query = format!("?cursor={}", b64url_encode(&cursor));
+        let page = list(&app, &stranger, &query).await;
+        assert_eq!(page, json!({ "items": [], "next_cursor": null }));
+        // The tenant itself does get tokens with it.
+        let page = list(&app, &session, &query).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), own);
+    }
     app.request(Method::DELETE, &path, Some(&stranger), None)
         .await
         .assert_error(404, "not_found");
 
-    assert_eq!(app.tokens(tenant.id).await[0].revoked_at, None);
+    let tokens = app.tokens(tenant.id).await;
+    assert!(tokens.iter().all(|token| token.revoked_at.is_none()));
     assert_eq!(app.audit_entries(tenant.id).await.len(), entries);
 }
 

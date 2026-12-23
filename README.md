@@ -44,9 +44,10 @@ What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
     just check   # everything CI runs
     just dev     # api, worker, signer and web as containers, until Ctrl+C
 
-Every local service runs as a container. `api` answers `GET /healthz` and
-the login, enrollment-token and audit-log routes under `/api/v1`, `worker` and `signer` only start and wait, and the dashboard is a
-page with a heading that does not call the API yet.
+Every local service runs as a container. `api` answers `GET /healthz` and the
+login, enrollment-token and audit-log routes under `/api/v1`, `worker` and
+`signer` only start and wait, and the dashboard is a page with a heading that
+does not call the API yet.
 
 The first `just dev`, `just check` and `just ui` build container images, which
 takes a few minutes.
