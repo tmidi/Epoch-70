@@ -7,6 +7,7 @@ mod support;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
+use patchfleet_db::testing::TestDatabase;
 use serde_json::{Value, json};
 use support::agent::{enroll_body, enrollment, new_key};
 use support::{AUDIT_LOG, HOSTS, SESSION, Session, TOKENS, TestApp, build};
@@ -226,4 +227,39 @@ async fn entries_are_newest_first() {
         }
     }
     assert_eq!(paged, all);
+}
+
+/// PostgreSQL stores numbers and depths of JSON that the API cannot read.
+#[tokio::test]
+async fn an_entry_with_unreadable_details_is_marked_and_the_others_stay() {
+    let app = TestApp::new().await;
+    let tenant = app.tenant_with_users().await;
+    let session = app.login_as(tenant.admin()).await;
+    let before = entries(&app, &session).await;
+
+    let deep = format!("{}{}", "[".repeat(500), "]".repeat(500));
+    let written = [
+        (r#"{"n": 1}"#, json!({ "n": 1 })),
+        (r#"{"n": 1e999}"#, json!({ "unreadable": true })),
+        (&deep, json!({ "unreadable": true })),
+        (r#"{"n": 2}"#, json!({ "n": 2 })),
+    ];
+    for (details, _) in &written {
+        let insert = format!(
+            "INSERT INTO audit_log (tenant_id, actor_type, action, target_type, details)
+             VALUES ($1, 'system', 'test.written', 'test', '{details}')"
+        );
+        TestDatabase::shared().run_as_app(tenant.id, &insert).await;
+    }
+
+    let after = entries(&app, &session).await;
+    let (new, old) = after.split_at(written.len());
+    assert_eq!(old, before);
+    for (entry, (_, details)) in new.iter().rev().zip(&written) {
+        assert_eq!(entry["details"], *details);
+        assert_eq!(entry["action"], "test.written");
+        assert_eq!(entry["actor"], json!({ "type": "system", "id": null }));
+        assert_eq!(entry["target"], json!({ "type": "test", "id": null }));
+        assert!(entry["id"].is_string() && entry["created_at"].is_string());
+    }
 }

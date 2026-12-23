@@ -138,9 +138,10 @@ that tenant, the role's grants allow:
 - deleting sessions, which logs users out, and adding an enrollment token, with
   which to enroll a rogue host;
 - revoking hosts and tokens, and writing any time as an active host's "last seen";
-- **adding false audit entries, with any actor**. An entry can also hold a number
-  in its details that the API cannot read, and then the page of the audit log that
-  it is on answers `500`.
+- **adding false audit entries, with any actor**. One whose details the API cannot
+  read, such as a number that is too large, is shown with `{"unreadable": true}`
+  in their place and does not hide the others (`api/tests/audit_log.rs`:
+  `an_entry_with_unreadable_details_is_marked_and_the_others_stay`).
 
 They do not allow undoing a revocation or changing a revoked host; deleting a
 nonce that a captured request could still use; choosing the ID or the time of an

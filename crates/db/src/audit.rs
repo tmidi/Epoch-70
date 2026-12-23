@@ -1,7 +1,7 @@
 //! The audit log. Every function that changes something calls [`record`] in the
 //! same transaction.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -48,6 +48,7 @@ pub struct AuditRow {
     pub action: String,
     pub target_type: String,
     pub target_id: Option<Uuid>,
+    /// `{"unreadable": true}` when what is stored cannot be read.
     pub details: Value,
     pub created_at: OffsetDateTime,
 }
@@ -61,11 +62,12 @@ pub async fn list(tx: &mut TenantTx, page: Page) -> Result<Paged<AuditRow>, DbEr
         String,
         String,
         Option<Uuid>,
-        Value,
+        String,
         OffsetDateTime,
     );
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, actor_type, actor_id, action, target_type, target_id, details, created_at
+        "SELECT id, actor_type, actor_id, action, target_type, target_id, details::text,
+                created_at
          FROM audit_log WHERE id < $1 ORDER BY id DESC LIMIT $2",
     )
     .bind(page.before())
@@ -86,13 +88,19 @@ pub async fn list(tx: &mut TenantTx, page: Page) -> Result<Paged<AuditRow>, DbEr
                     action,
                     target_type,
                     target_id,
-                    details,
+                    details: read_details(&details),
                     created_at,
                 })
             },
         )
         .collect::<Result<Vec<_>, DbError>>()?;
     Ok(Paged::new(items, page, |row| row.id.0))
+}
+
+/// Not every `jsonb` value can be read here: a number can be too large and a value
+/// nested too deeply. One such entry must not hide the others of its page.
+fn read_details(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|_| json!({ "unreadable": true }))
 }
 
 /// What changed. `details` must never hold a secret or the hash of one.

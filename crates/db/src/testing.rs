@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
 
+use crate::TenantId;
+use crate::tenant::set_tenant;
+
 /// Held while leftovers are dropped and a new database gets its first connection,
 /// so that no other test process takes the new one for a leftover.
 const CREATION_LOCK: i64 = 0x7066_5f74_6573_7400;
@@ -74,6 +77,18 @@ impl TestDatabase {
         }
     }
 
+    /// Runs one statement as `patchfleet_app` with `tenant` set, and `$1` its ID: what
+    /// the role can do past the functions of this crate.
+    ///
+    /// # Panics
+    ///
+    /// When the statement fails.
+    pub async fn run_as_app(&self, tenant: TenantId, statement: &str) {
+        if let Err(error) = run_as_app(&self.app_url, tenant, statement).await {
+            panic!("cannot run the statement as patchfleet_app: {error}");
+        }
+    }
+
     /// Returns once a statement in this database waits for another transaction. For
     /// a test that must act while a request is half done: nothing else in the test
     /// process may wait for one.
@@ -88,6 +103,22 @@ impl TestDatabase {
             Err(error) => panic!("cannot watch the test database: {error}"),
         }
     }
+}
+
+async fn run_as_app(
+    app_url: &str,
+    tenant: TenantId,
+    statement: &str,
+) -> Result<(), Box<dyn Error>> {
+    let mut app = PgConnection::connect(app_url).await?;
+    let mut tx = app.begin().await?;
+    set_tenant(&mut tx, tenant).await?;
+    sqlx::query(AssertSqlSafe(statement.to_owned()))
+        .bind(tenant.0)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(app.close().await?)
 }
 
 async fn blocked(owner_url: &str) -> Result<bool, sqlx::Error> {
