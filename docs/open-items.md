@@ -12,21 +12,21 @@ move closed items to [Closed](#closed) with the date and the evidence.
 
 | Milestone | Status |
 |---|---|
-| 1: environment | Built and merged into `main` on 2026-12-22 at the owner's request. All five criteria passed in the final acceptance check on a clean clone of `b74705d`. |
-| 2: tenants and identity | Built and merged into `main` on 2026-12-23 at the owner's request. All five criteria passed in the acceptance check on a clean clone of `1552244`. |
+| 1: environment | Built and merged into `main` on 2026-12-22 at the owner's request. All five criteria passed in the final acceptance check on a clean clone of `7f49947`. |
+| 2: tenants and identity | Built and merged into `main` on 2026-12-23 at the owner's request. All five criteria passed in the acceptance check on a clean clone of `52c6991`. |
 | 3 to 8 | Not started. |
 
 ### Milestone 2 criteria
 
 | # | Criterion | Result | Observed on | Evidence |
 |---|---|---|---|---|
-| 1 | For every tenant table, tenant A cannot read, insert, update or delete tenant B's rows | Pass | clean clone of `1552244` | `crates/db/tests/isolation.rs`: 4 passed. `every_tenant_table_has_a_fixture` fails when a tenant table has no fixture, and `crates/db/tests/catalog.rs` pins each table's policy and the exact grants |
-| 2 | A query with no tenant set returns zero rows | Pass | clean clone of `1552244` | `no_tenant_set_returns_zero_rows` |
-| 3 | Expired, exhausted and revoked tokens fail | Pass | clean clone of `1552244` | `crates/db/tests/tokens.rs` (14 passed) and, through the route, `an_expired_an_exhausted_a_revoked_and_an_unknown_token_all_fail_the_same_way`. Live: a second enrollment with a used single-use token was refused and wrote no state |
-| 4 | Altered, replayed, late and revoked-host requests fail | Pass | clean clone of `1552244` | `crates/api/tests/agent_requests.rs`: nine `an_altered_…_fails` tests, `a_replayed_request_fails`, `a_request_301_seconds_old_fails`, `a_revoked_host_fails`. Live: a check-in after the host was revoked was refused with 401 |
-| 5 | Two simultaneous uses of a single-use token enroll exactly one host | Pass | clean clone of `1552244` | The race test in `crates/db/tests/tokens.rs` (50 rounds) and `two_simultaneous_requests_with_a_single_use_token_enroll_exactly_one_host` through the router (25 rounds) |
+| 1 | For every tenant table, tenant A cannot read, insert, update or delete tenant B's rows | Pass | clean clone of `52c6991` | `crates/db/tests/isolation.rs`: 4 passed. `every_tenant_table_has_a_fixture` fails when a tenant table has no fixture, and `crates/db/tests/catalog.rs` pins each table's policy and the exact grants |
+| 2 | A query with no tenant set returns zero rows | Pass | clean clone of `52c6991` | `no_tenant_set_returns_zero_rows` |
+| 3 | Expired, exhausted and revoked tokens fail | Pass | clean clone of `52c6991` | `crates/db/tests/tokens.rs` (14 passed) and, through the route, `an_expired_an_exhausted_a_revoked_and_an_unknown_token_all_fail_the_same_way`. Live: a second enrollment with a used single-use token was refused and wrote no state |
+| 4 | Altered, replayed, late and revoked-host requests fail | Pass | clean clone of `52c6991` | `crates/api/tests/agent_requests.rs`: nine `an_altered_…_fails` tests, `a_replayed_request_fails`, `a_request_301_seconds_old_fails`, `a_revoked_host_fails`. Live: a check-in after the host was revoked was refused with 401 |
+| 5 | Two simultaneous uses of a single-use token enroll exactly one host | Pass | clean clone of `52c6991` | The race test in `crates/db/tests/tokens.rs` (50 rounds) and `two_simultaneous_requests_with_a_single_use_token_enroll_exactly_one_host` through the router (25 rounds) |
 
-The acceptance check ran on 2026-12-23 on a clean clone of `1552244`, the last
+The acceptance check ran on 2026-12-23 on a clean clone of `52c6991`, the last
 commit that changes code, with this project's volume deleted first:
 
 - `just reset`: exit 0, `applied 4 migrations`, eight `created` lines (two
@@ -72,7 +72,7 @@ already deleted the volume, so the local stack was down for a few minutes.
 
 The final whole-branch review (Opus, 2026-12-23) found no critical issue and
 nothing that an outsider, another tenant, a token holder or an enrolled host
-could exploit. Its findings were fixed in one wave (`1733f73` to `1552244`), and
+could exploit. Its findings were fixed in one wave (`211b14a` to `52c6991`), and
 one re-review found every item addressed. What it left open is under D21 to D27
 and F39 to F74 below.
 
@@ -80,13 +80,13 @@ and F39 to F74 below.
 
 | # | Criterion | Result | Observed on | Evidence |
 |---|---|---|---|---|
-| 1 | From a clean clone, `just up` succeeds, and twice is harmless | Pass | `97df6d1`; clean clone of `b74705d` | On `b74705d`: first run exit 0 (`applied 1 migration`, five `created`); second run exit 0 (`applied 0 migrations`, five `exists`, id and start time of both containers unchanged). A new `dev/local.env` there has mode 600 and `PUBLISH_ADDR=0.0.0.0` |
-| 2 | Integration test: SQS, S3, and a KMS P-256 signature verified with `p256` | Pass | `97df6d1`; clean clone of `b74705d` | `sqs_send_then_receive`, `s3_put_then_get`, `kms_p256_signature_verifies_with_p256` pass on the clean clone |
-| 3 | Services refuse a non-loopback AWS endpoint | Pass | `97df6d1`; clean clone of `b74705d` | The `refuses_non_loopback` tests pass, and the `api`, `worker` and `signer` containers each exit 2 for `https://sqs.us-east-1.amazonaws.com` ("must be a loopback address") |
-| 4 | StackPort shows the seeded queue and bucket | Pass (2026-12-22) | StackPort on the host, after `97df6d1`; as a container `bb1665e`, `8d7f2f6` and the clean clone of `b74705d` | On `b74705d`: `just ui-check` exit 0 and lists both queues and the bucket; `just ui` published on 127.0.0.1:8090 only, refused on the machine's network address, one endpoint with TLS verification on, Ctrl+C exit 0 with nothing left. Details in [decision 0004](decisions/0004-stackport-pairing.md) |
-| 5 | `just check` passes | Pass | `97df6d1`; clean clone of `b74705d` | On `b74705d`: exit 0 in 236 s, 85 Rust tests passed, 2 ignored (helpers their parent tests run), 1 web test passed, `cargo deny` ok, `dev-check: ok` |
+| 1 | From a clean clone, `just up` succeeds, and twice is harmless | Pass | `6858005`; clean clone of `7f49947` | On `7f49947`: first run exit 0 (`applied 1 migration`, five `created`); second run exit 0 (`applied 0 migrations`, five `exists`, id and start time of both containers unchanged). A new `dev/local.env` there has mode 600 and `PUBLISH_ADDR=0.0.0.0` |
+| 2 | Integration test: SQS, S3, and a KMS P-256 signature verified with `p256` | Pass | `6858005`; clean clone of `7f49947` | `sqs_send_then_receive`, `s3_put_then_get`, `kms_p256_signature_verifies_with_p256` pass on the clean clone |
+| 3 | Services refuse a non-loopback AWS endpoint | Pass | `6858005`; clean clone of `7f49947` | The `refuses_non_loopback` tests pass, and the `api`, `worker` and `signer` containers each exit 2 for `https://sqs.us-east-1.amazonaws.com` ("must be a loopback address") |
+| 4 | StackPort shows the seeded queue and bucket | Pass (2026-12-22) | StackPort on the host, after `6858005`; as a container `b32ca21`, `83be665` and the clean clone of `7f49947` | On `7f49947`: `just ui-check` exit 0 and lists both queues and the bucket; `just ui` published on 127.0.0.1:8090 only, refused on the machine's network address, one endpoint with TLS verification on, Ctrl+C exit 0 with nothing left. Details in [decision 0004](decisions/0004-stackport-pairing.md) |
+| 5 | `just check` passes | Pass | `6858005`; clean clone of `7f49947` | On `7f49947`: exit 0 in 236 s, 85 Rust tests passed, 2 ignored (helpers their parent tests run), 1 web test passed, `cargo deny` ok, `dev-check: ok` |
 
-The final acceptance check ran on 2026-12-22 on a clean clone of `b74705d`, the
+The final acceptance check ran on 2026-12-22 on a clean clone of `7f49947`, the
 last commit of the containers work, with this project's volume deleted first.
 Besides the five criteria it covered: `just reset` (exit 0, five `created`);
 `just dev` with `/healthz` and the dashboard answering 200 on 127.0.0.1 and on
@@ -103,10 +103,10 @@ and then waited without a limit.
 Requested by the owner and built on the same branch
 ([decision 0005](decisions/0005-local-containers-and-network-access.md)), after
 the checks above. It changed how `just up`, `dev`, `ui`, `ui-check` and `check`
-work. In the main checkout at `c187cdb`: `just up` exit 0 and nothing recreated,
+work. In the main checkout at `435857b`: `just up` exit 0 and nothing recreated,
 `just check` exit 0 (23 Compose layout tests among them, then `just dev-check`).
-`just ui-check` exit 0 at `bb1665e`. After the final review's fixes, in the main
-checkout at `8d7f2f6`: `just check` exit 0 with 32 Compose layout tests. `just up`
+`just ui-check` exit 0 at `b32ca21`. After the final review's fixes, in the main
+checkout at `83be665`: `just check` exit 0 with 32 Compose layout tests. `just up`
 (nothing recreated), `just dev`, `just ui` and `just ui-check` were run on the
 same code just before it was committed. The criteria above have not been checked
 again on a clean clone (see N10).
@@ -117,9 +117,16 @@ again on a clean clone (see N10).
   by fast-forward on 2026-12-22 at the owner's request, and then deleted.
 - `milestone-2-tenants-identity` was merged into `main` by fast-forward on
   2026-12-23 at the owner's request, and then deleted. `just check` on `main`
-  at `1d799e2` then exit 0 (395 Rust tests passed, 2 ignored, 1 web test,
+  at `9b14397` then exit 0 (395 Rust tests passed, 2 ignored, 1 web test,
   `dev-check: ok`).
-- No remote. Nothing is pushed.
+- Remote `origin` is `https://github.com/tmidi/Epoch-70.git`, a public
+  repository. `main` was pushed to it on 2026-12-23 at the owner's request.
+- Before that push, the author and committer address of all 81 commits was
+  changed at the owner's request, which gave every commit a new id. The ids in
+  this file are the new ones. Files, dates and messages are unchanged; a few
+  commit messages still quote old ids. The branch
+  `backup-before-address-rewrite` keeps the old commits locally and is not
+  pushed.
 - The build records (rulings, reviews, check output) are in
   `.superpowers/sdd/2026-12-22-milestone-1-environment/progress.md`,
   `.superpowers/sdd/2026-12-22-local-containers-lan/progress.md` and
@@ -184,7 +191,7 @@ and seeded; the others only while their recipe runs.
 |---|---|---|---|
 | N1 | Anything on macOS | No macOS machine. Scripts were written for bash 3.2 and BSD tools but never run there. | Run `just up` twice, `just check`, `just dev`, `just ui-check` on a Mac |
 | N2 | Anything on arm64 | No arm64 machine. The emulator image and the Rust build are untested there. | Same commands on an arm64 machine |
-| N3 | The CI workflow, which now also builds the emulator, services and web images (not StackPort's) | The repository has no remote. The file passes `actionlint` only. The pinned action commits were checked once, early, and not again at the end. A cold `just check`, images rebuilt, took about 6 minutes on the development machine; the job's limit is 45. | Add a remote, push, and read the first run |
+| N3 | The CI workflow, which now also builds the emulator, services and web images (not StackPort's) | It had never run before the first push on 2026-12-23; its first run has not been read yet. The file passes `actionlint` only. The pinned action commits were checked once, early, and not again at the end. A cold `just check`, images rebuilt, took about 6 minutes on the development machine; the job's limit is 45. | Read the first run on GitHub |
 | N4 | Building the images, and StackPort, behind an HTTP proxy | No proxy in use here. `pip`, `npm` and `cargo` now run inside image builds, and StackPort's container sets `NO_PROXY=127.0.0.1`. | Run `just ui-check` and `just dev` on a machine that needs a proxy |
 | N5 | The emulator health check when Docker injects proxy settings into containers | Not reproduced. The check uses `--noproxy '*'`. | Run `just up` on a machine whose Docker config sets a proxy |
 | N6 | The StackPort page in a browser | Only the API behind the page was queried. | Open `http://127.0.0.1:8090` while `just ui` runs |
@@ -203,7 +210,7 @@ and seeded; the others only while their recipe runs.
 | N19 | The migrations as an owner that is not a superuser | Done once by hand in Task 2 by a subagent; nothing repeats it. Milestone 8 needs `GRANT patchfleet_definer … WITH SET TRUE` to the owner first | Before Milestone 8 |
 | N20 | The agent's handling of links in its state directory (two cases) | Shown once with `strace` fault injection by a subagent, no automated test | F58 |
 | N21 | The README's login example with `http_proxy` set | The example passes `--noproxy '*'` to every `curl`; never run with a proxy variable set | Run it with `http_proxy` set to an unused port |
-| N22 | The fix subagents' own failing-first runs and the mutation runs in the task reviews | Reported by subagents with output; not repeated by the controller. The controller ran `just check` on each task's head and on `1552244` | None needed unless a result is doubted |
+| N22 | The fix subagents' own failing-first runs and the mutation runs in the task reviews | Reported by subagents with output; not repeated by the controller. The controller ran `just check` on each task's head and on `52c6991` | None needed unless a result is doubted |
 | N23 | `just dev` started in the background straight from an interactive shell with job control | Once, on 2026-12-23, it ended within a second with exit 0 and no message. Started from a script, as in every other run, it worked. Not looked into (related: F33, F38) | `setsid just dev &` from an interactive bash, read its output |
 
 ## Decisions for the owner
@@ -350,7 +357,7 @@ scratch folder. The subagent went on without it, and nobody retried it.
 | F33 | A program that starts `just dev` as a session leader and then drops the terminal leaves it running; an interactive shell does not | `dev/dev.sh` | If such a caller appears |
 | F35 | Port checks always probe 127.0.0.1. With `PUBLISH_ADDR` set to one address of the machine they can report a false "in use", or miss a program that holds the port on that address | `dev/port.sh`, `dev/up.sh`, `dev/dev.sh` | With N12 |
 | F36 | `just dev-check` reads Vite's output format (`import` at the start of a line, double quotes); a Vite upgrade can make `just check` fail falsely | `dev/dev-check.sh` | At the next Vite upgrade |
-| F37 | `just down` while `just dev` runs: everything is removed and `just down` exits 0, but `just dev` ends with exit 1 and the misleading line "could not remove the containers: run `docker rm -f ...`", because its own removal meets the one already in progress. Seen in the final acceptance check on `b74705d`. | `dev/app-containers.sh` | Any time |
+| F37 | `just down` while `just dev` runs: everything is removed and `just down` exits 0, but `just dev` ends with exit 1 and the misleading line "could not remove the containers: run `docker rm -f ...`", because its own removal meets the one already in progress. Seen in the final acceptance check on `7f49947`. | `dev/app-containers.sh` | Any time |
 | F38 | A program that sends an interrupt to `just` alone, not to its process group, does not stop `just dev`: `just` waits for the recipe, which never received the signal. A terminal's Ctrl+C reaches the whole group and works (exit 0). Related to F33. | `justfile`, `dev/dev.sh` | If such a caller appears |
 
 ### From Milestone 2
@@ -404,27 +411,27 @@ next agent route or a host list.
 | 2026-12-22 | Milestone 1 criterion 4: StackPort pairing never run | Owner installed `python3.12-venv`. The run with StackPort on the host: `just ui-check` exit 0; `just ui` listened on 127.0.0.1:8090 only; one endpoint, TLS verification on. As a container it is published there instead, by the emulator container (decision 0005). See [decision 0004](decisions/0004-stackport-pairing.md). |
 | 2026-12-22 | D3: which local services listen on `0.0.0.0` | Owner: "Web and API only". `docker ps` shows 0.0.0.0 on 3000 and 5173 only; `compose_layout` tests assert it. [Decision 0005](decisions/0005-local-containers-and-network-access.md). |
 | 2026-12-22 | D4: run every service in a container | Owner approved the design. `api`, `worker`, `signer`, `web` and StackPort run as containers; `just dev-check` and `just ui-check` exit 0. Decision 0005. |
-| 2026-12-22 | F12: a signal at start-up could leave a child process running | `dev/dev.sh` starts no host process of its own services. On `cff18d5`, SIGINT at 12 moments between 0.1 and 4 s after start: status 0, nothing left. The signal handling was rewritten in `6412fa4` (10 moments there) and moved to `dev/app-containers.sh` in `bb1665e`; the timing sweep was not repeated after the move. |
+| 2026-12-22 | F12: a signal at start-up could leave a child process running | `dev/dev.sh` starts no host process of its own services. On `86826cb`, SIGINT at 12 moments between 0.1 and 4 s after start: status 0, nothing left. The signal handling was rewritten in `ed17c44` (10 moments there) and moved to `dev/app-containers.sh` in `b32ca21`; the timing sweep was not repeated after the move. |
 | 2026-12-22 | F16: `dev/dev.sh` assumed binaries in `target/debug` | The services run from the `epoch70-services` image; the script names no target directory. |
 | 2026-12-22 | F20: canonical-form rule not documented | Added to the README's safety guard and to decision 0002. |
-| 2026-12-22 | F22: after a failed `up` that had replaced the emulator, app containers could stay up on a dead network | `dev/up.sh` now removes them whether or not `up` succeeded (`bb1665e`); checked with a stub `docker`: removal ran, exit status 17 kept. |
-| 2026-12-22 | F25 (the hint): a leftover `epoch70-dev-check` container led to a wrong message | `just dev-check` removes it first (`8d7f2f6`). Run with such a container left on purpose: exit 0, nothing left. |
-| 2026-12-22 | F28: a comment named `remove_app_containers` | Corrected in `8d7f2f6`. |
-| 2026-12-22 | F29: a Compose error was reported as "does not publish ..." | `check_published` in `dev/app-containers.sh` reports it separately, for `just ui`, `dev` and `dev-check` (`8d7f2f6`); test `a_port_published_elsewhere_is_noticed`. |
-| 2026-12-22 | F32 (in part): an emulator started again under the same id was not noticed | `just up` compares id and start time before and after; `just dev` and `just ui` watch both (`8d7f2f6`). Tested with made-up values; the live check is N13. |
-| 2026-12-22 | F34: `just dev` did not notice port 3000 published on another address | `just dev` and `just dev-check` stop before building or starting anything (`8d7f2f6`). The helper was run against the live emulator with the expected address, another address and an unreachable daemon. |
-| 2026-12-22 | Final review: loopback ports on old engines, unreadable `dev/local.env` meaning `0.0.0.0`, `dev/.env` and `PATCHFLEET_LOCAL_ENV` changing settings, weak layout tests | Fixed in `2b9eedb` and `8d7f2f6`; each has a test in `compose_layout.rs`. |
-| 2026-12-22 | N10: `just down` and `just reset` with the `app` and `ui` profiles; the criteria on a clean clone | Final acceptance check on `b74705d`. `just down` while `just dev` ran: exit 0, no container of the project left (see F37 for the line `just dev` prints). `just reset` in the clean clone: exit 0, `applied 1 migration`, five `created`. The five criteria: see the table under State. |
-| 2026-12-22 | N13 (in part): the emulator restarted while `just dev` runs | On `b74705d`, `docker restart` of the emulator of a throwaway stack: `just dev` exited 1 within a second with "the emulator was restarted or replaced: run `just up`, then `just dev` again" and removed its four containers; `just up` then exit 0 with five `created`; `just dev-check` ok. |
+| 2026-12-22 | F22: after a failed `up` that had replaced the emulator, app containers could stay up on a dead network | `dev/up.sh` now removes them whether or not `up` succeeded (`b32ca21`); checked with a stub `docker`: removal ran, exit status 17 kept. |
+| 2026-12-22 | F25 (the hint): a leftover `epoch70-dev-check` container led to a wrong message | `just dev-check` removes it first (`83be665`). Run with such a container left on purpose: exit 0, nothing left. |
+| 2026-12-22 | F28: a comment named `remove_app_containers` | Corrected in `83be665`. |
+| 2026-12-22 | F29: a Compose error was reported as "does not publish ..." | `check_published` in `dev/app-containers.sh` reports it separately, for `just ui`, `dev` and `dev-check` (`83be665`); test `a_port_published_elsewhere_is_noticed`. |
+| 2026-12-22 | F32 (in part): an emulator started again under the same id was not noticed | `just up` compares id and start time before and after; `just dev` and `just ui` watch both (`83be665`). Tested with made-up values; the live check is N13. |
+| 2026-12-22 | F34: `just dev` did not notice port 3000 published on another address | `just dev` and `just dev-check` stop before building or starting anything (`83be665`). The helper was run against the live emulator with the expected address, another address and an unreachable daemon. |
+| 2026-12-22 | Final review: loopback ports on old engines, unreadable `dev/local.env` meaning `0.0.0.0`, `dev/.env` and `PATCHFLEET_LOCAL_ENV` changing settings, weak layout tests | Fixed in `3f7a891` and `83be665`; each has a test in `compose_layout.rs`. |
+| 2026-12-22 | N10: `just down` and `just reset` with the `app` and `ui` profiles; the criteria on a clean clone | Final acceptance check on `7f49947`. `just down` while `just dev` ran: exit 0, no container of the project left (see F37 for the line `just dev` prints). `just reset` in the clean clone: exit 0, `applied 1 migration`, five `created`. The five criteria: see the table under State. |
+| 2026-12-22 | N13 (in part): the emulator restarted while `just dev` runs | On `7f49947`, `docker restart` of the emulator of a throwaway stack: `just dev` exited 1 within a second with "the emulator was restarted or replaced: run `just up`, then `just dev` again" and removed its four containers; `just up` then exit 0 with five `created`; `just dev-check` ok. |
 | 2026-12-22 | The local database password printed once in a subagent's session output | The volume was deleted for the acceptance check and `dev/local.env` was regenerated, so the printed password is no longer in use. |
 | 2026-12-22 | N8: the dashboard from a second device | The owner opened the dashboard at the machine's network address from another device on the same network while `just dev` ran from the main checkout ("Works now"). An earlier attempt by the owner had failed while the acceptance check's copy of the stack was serving; that failure was not reproduced and its cause is not known. The API address was not reported separately. |
-| 2026-12-22 | D1: keep the branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` to `9badc23`; `just check` on `main` then exit 0 (85 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
+| 2026-12-22 | D1: keep the branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` to `5f55679`; `just check` on `main` then exit 0 (85 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
 | 2026-12-23 | D2: accept Milestone 1 and start Milestone 2 | Owner: "Merge to main", then "implement the plan end to end, and delegate to subagent using opus, sonnet and haiku". Milestone 2 was planned and built on its own branch (see D2a, D2b). |
-| 2026-12-23 | F18: nothing enforced that only `appenv` builds AWS configuration | `fc4e825`: the API's unused `aws-config` entry is gone, `devtool` uses a type re-exported by `appenv`, and `only_appenv_depends_on_aws_config` passes on the clean clone of `1552244` (limit: F70). |
-| 2026-12-23 | Final review: the CSRF token was not bound to the user or tenant | `1733f73`. `a_session_row_moved_to_another_member_cannot_change_anything` passes on the clean clone; the fix subagent showed it failing against the old token (201 instead of 403). |
-| 2026-12-23 | Final review: the agent accepted a server URL with a path, which the API cannot serve or verify | `7103dff`: refused on the command line and from `host.json` with its own message. |
-| 2026-12-23 | Final review: one unreadable audit entry made its page answer 500 | Migration 0004 checks the actor's shape (`ef3b26d`); a `details` value that cannot be read comes back as `{"unreadable": true}` (`1552244`). |
-| 2026-12-23 | Final review: the services' role could undo a revocation, delete fresh nonces, and choose ids and times; no upper bounds on expiry and `max_uses` | Migration 0004 (`ef3b26d`), with a test for each forbidden action in `crates/db/tests/app_role_limits.rs` and the exact grants and policies in `catalog.rs`. What remains: D25, F39. |
+| 2026-12-23 | F18: nothing enforced that only `appenv` builds AWS configuration | `9f74eeb`: the API's unused `aws-config` entry is gone, `devtool` uses a type re-exported by `appenv`, and `only_appenv_depends_on_aws_config` passes on the clean clone of `52c6991` (limit: F70). |
+| 2026-12-23 | Final review: the CSRF token was not bound to the user or tenant | `211b14a`. `a_session_row_moved_to_another_member_cannot_change_anything` passes on the clean clone; the fix subagent showed it failing against the old token (201 instead of 403). |
+| 2026-12-23 | Final review: the agent accepted a server URL with a path, which the API cannot serve or verify | `ca75d6c`: refused on the command line and from `host.json` with its own message. |
+| 2026-12-23 | Final review: one unreadable audit entry made its page answer 500 | Migration 0004 checks the actor's shape (`7f6c6a8`); a `details` value that cannot be read comes back as `{"unreadable": true}` (`52c6991`). |
+| 2026-12-23 | Final review: the services' role could undo a revocation, delete fresh nonces, and choose ids and times; no upper bounds on expiry and `max_uses` | Migration 0004 (`7f6c6a8`), with a test for each forbidden action in `crates/db/tests/app_role_limits.rs` and the exact grants and policies in `catalog.rs`. What remains: D25, F39. |
 | 2026-12-23 | D20 (in part): which address the API sees | Measured from the development machine; see D20 and N16. |
-| 2026-12-23 | A test in the agent failed once in `just check` on `dfde42d` | A freed port was reused by another test's server. Fixed in `56d82a9`; the file then passed 20 runs in a row, and every later `just check`. |
-| 2026-12-23 | D2a (the merge): keep the Milestone 2 branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` from `d0914c7` to `1d799e2`; `just check` on `main` then exit 0 in 190 s (395 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
+| 2026-12-23 | A test in the agent failed once in `just check` on `28f82b4` | A freed port was reused by another test's server. Fixed in `57e52fd`; the file then passed 20 runs in a row, and every later `just check`. |
+| 2026-12-23 | D2a (the merge): keep the Milestone 2 branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` from `7632cfa` to `9b14397`; `just check` on `main` then exit 0 in 190 s (395 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
