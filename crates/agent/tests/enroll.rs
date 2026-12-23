@@ -404,6 +404,15 @@ async fn the_token_is_not_accepted_as_an_argument() {
         assert!(line.contains("usage:"), "{line}");
         assert!(!line.contains(&token[4..]), "{line}");
     }
+    // Where a path belongs: the file is not there, and its name is not repeated.
+    let output = run(&[&base[..], &["--token-file", &token]].concat(), "").await;
+    let line = error_line(&output, 1);
+    assert!(
+        line.contains("cannot read the token file given with --token-file"),
+        "{}",
+        line.replace(&token[4..], "<the token>")
+    );
+    assert!(!line.contains(&token[4..]), "the token was printed");
     assert!(server.seen().is_empty());
     assert!(!dir.exists());
 }

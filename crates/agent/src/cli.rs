@@ -103,14 +103,13 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Enroll, Us
 /// Why there is no token. Nothing of what was read is kept.
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
-    /// The file or standard input could not be read.
-    #[error("cannot read the token from {from}: {source}")]
-    Read {
-        /// The file's path, or `standard input`.
-        from: String,
-        /// What the operating system reported.
-        source: io::Error,
-    },
+    /// The token file could not be read. Its path is not repeated: it may be the
+    /// token itself, given where the path belongs.
+    #[error("cannot read the token file given with --token-file: {0}")]
+    File(io::ErrorKind),
+    /// Standard input could not be read.
+    #[error("cannot read the token from standard input: {0}")]
+    Input(io::Error),
     /// Nothing but a line ending.
     #[error("the token is empty")]
     Empty,
@@ -126,30 +125,30 @@ pub fn read_token(
     input: impl Read,
 ) -> Result<(String, Option<String>), TokenError> {
     let Some(path) = file else {
-        return Ok((token_of(input, "standard input")?, None));
+        return Ok((token_of(input, TokenError::Input)?, None));
     };
-    let from = path.display().to_string();
-    let read_error = |source| TokenError::Read {
-        from: from.clone(),
-        source,
-    };
+    let read_error = |error: io::Error| TokenError::File(error.kind());
     let file = File::open(path).map_err(read_error)?;
     let found = file.metadata().map_err(read_error)?;
     // A pipe or a terminal has a mode of its own, which says nothing.
     let exposed = found.is_file() && found.permissions().mode() & OTHERS_READ != 0;
-    let warning = exposed.then(|| format!("warning: {from} is readable by group or others"));
-    Ok((token_of(file, &from)?, warning))
+    // The file was opened, so this is its path and not a token.
+    let warning = exposed.then(|| {
+        let path = path.display();
+        format!("warning: {path} is readable by group or others")
+    });
+    Ok((token_of(file, read_error)?, warning))
 }
 
-fn token_of(input: impl Read, from: &str) -> Result<String, TokenError> {
+fn token_of(
+    input: impl Read,
+    read_error: impl FnOnce(io::Error) -> TokenError,
+) -> Result<String, TokenError> {
     let mut token = String::new();
     input
         .take(MAX_TOKEN_INPUT + 1)
         .read_to_string(&mut token)
-        .map_err(|source| TokenError::Read {
-            from: from.to_owned(),
-            source,
-        })?;
+        .map_err(read_error)?;
     if token.len() as u64 > MAX_TOKEN_INPUT {
         return Err(TokenError::TooLong);
     }
