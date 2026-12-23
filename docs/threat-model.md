@@ -1,13 +1,15 @@
 # Threat model
 
-Date: 2026-12-22 (Milestone 1)
+Date: 2026-12-23 (Milestone 2)
 
-This is a first version. Most of the product is not built. "Rule N" means a rule
-in section 6 of [the spec](spec.md).
+Milestones 1 and 2 are built. Jobs, approvals, signing, the helper and the
+dashboard's pages are not. "Rule N" means a rule in section 6 of
+[the spec](spec.md). "Will" marks what is planned and not present. Test files are
+named from `crates/`.
 
 ## What exists today and what is planned
 
-**Exists (Milestone 1):**
+**The local environment (Milestone 1):**
 
 - Local development only. No real AWS account is used (spec section 2, rule 10).
 - The loopback guard: `api`, `worker`, `signer` and `devtool` refuse an AWS
@@ -16,8 +18,9 @@ in section 6 of [the spec](spec.md).
   ([decision 0005](decisions/0005-local-containers-and-network-access.md)).
 - **The API (3000) and the dashboard (5173) are reachable from the local network,
   over plain HTTP, by default.** `PUBLISH_ADDR` is `0.0.0.0` unless set, which is
-  every network interface of the machine. The API serves only `/healthz`; the dev
-  server serves the web sources to whoever reaches it.
+  every network interface of the machine. The API serves `/healthz`, the routes
+  under `/api/v1` and the two agent routes; the dev server serves the web sources
+  to whoever reaches it.
 - Postgres, the emulator and StackPort are published on 127.0.0.1 only, whatever
   `PUBLISH_ADDR` says. StackPort has no login and can change the emulator.
   This holds from Docker Engine 28.0.0 on: before it, other devices on the same
@@ -41,30 +44,40 @@ in section 6 of [the spec](spec.md).
 - The emulator package is version-pinned and its signature checked.
 - `PUBLIC` has no rights on the database schema.
 
-**Not built:** enrollment, agent requests, jobs, signing, users, roles, tenant
-isolation and the audit log. **Every control in the four scenarios below is
-planned, not present.** They are written with "will". What an attacker can do
-describes the planned system.
+**Tenants and identity (Milestone 2):** forced row-level security, login with
+Argon2id passwords, sessions and CSRF tokens, login limits, four roles,
+enrollment tokens, agent enrollment, signed agent requests, host revocation and an
+audit log that the services cannot change. Decisions
+[0006](decisions/0006-tenant-isolation-and-database-roles.md),
+[0007](decisions/0007-sessions-csrf-and-login-limits.md) and
+[0008](decisions/0008-enrollment-and-signed-agent-requests.md).
+
+**Not built:** inventory, jobs, approvals, the signing service, the helper and
+user management. **In the four scenarios from "Stolen host key" on, what concerns
+jobs is planned, not present.**
 
 **Gaps today:** the guard does not check `DATABASE_URL`; the database connection
-has no TLS; `devtool` and the tests connect as the `postgres` superuser (the
-services do not use the database yet); other programs on the developer machine
-can reach the local ports; other devices can reach the API and the dashboard, and
-a flaw in the Vite dev server would be open to them; the `web` container's own
-network does not block outgoing connections, so the configuration allows it to
-reach the internet (not probed) and the ports that the host publishes to the
-network (it reached the API's through the host).
+has no TLS; `devtool` and the tests connect as the `postgres` superuser, which
+row-level security does not bind (the API connects as `patchfleet_app`); other
+programs on the developer machine can reach the local ports; other devices can
+reach the API and the dashboard, and a flaw in the Vite dev server would be open
+to them; the `web` container's own network does not block outgoing connections,
+so the configuration allows it to reach the internet (not probed) and the ports
+that the host publishes to the network (it reached the API's through the host).
+The API shares a network namespace with the emulator and StackPort, so a flaw
+that made it send requests of an attacker's choosing would reach both on
+127.0.0.1. The [known limits](#known-limits) list the rest.
 
 ## Assets
 
 - Root on customer hosts, through the helper. This is the most valuable asset.
 - Job-signing keys, one per tenant, and host private keys.
 - Tenant data: inventory, findings, users, the audit log.
-- Enrollment tokens, password hashes, session cookies.
+- Enrollment tokens, password hashes, session cookies, the session key.
 
-## Trust boundaries (planned design)
+## Trust boundaries
 
-| Boundary | What will cross it |
+| Boundary | What crosses it, or will |
 |---|---|
 | User's browser to `api` | Passwords, session cookies, actions |
 | Host to `api` | Signed requests, inventory, signed jobs, agent packages |
@@ -73,35 +86,191 @@ network (it reached the API's through the host).
 | `signer` to the database and signing key | Approved jobs, signatures |
 | Public vulnerability feeds to `worker` | Untrusted input from outside (spec section 7) |
 
-`api` will not be able to sign jobs. The helper will not trust the agent, the
+`api` does not depend on the signer or the KMS client
+(`devtool/tests/dependency_rules.rs`: `the_api_cannot_sign`); only IAM in a real
+account can enforce that it cannot sign (see the last section). The helper will not trust the agent, the
 API or the network: it will check each job's signature itself.
+
+## Tenant isolation
+
+**What holds.** Every tenant table has forced row-level security. A statement of
+`patchfleet_app` sees and changes only the rows of the tenant named in
+`app.tenant_id` for its transaction, and none when no tenant is set. So a query
+that forgets its tenant leaks nothing, and an ID of another tenant in a path or a
+cursor finds nothing. Shown by `db/tests/isolation.rs`
+(`a_tenant_cannot_reach_another_tenants_rows`,
+`no_tenant_set_returns_zero_rows`), `db/tests/catalog.rs`
+(`every_table_with_a_tenant_id_has_forced_rls_and_a_policy`),
+`api/tests/enrollment_tokens.rs`
+(`one_tenant_cannot_list_or_revoke_anothers_token`), `api/tests/hosts.rs`
+(`revoking_another_tenants_host_is_404`) and `api/tests/audit_log.rs`
+(`one_tenant_never_sees_anothers_entries`).
+
+**SQL injection in the API.** Every statement the services run binds its values,
+and no injection is known; no test can show that there is none. **Row-level
+security would not contain one.** Whoever can run SQL of their choosing as
+`patchfleet_app` can set `app.tenant_id` to any tenant whose ID they know (the
+isolation test sets the other tenant that way), and the six
+`patchfleet_definer` functions work without any tenant. They are the only way
+past an unset tenant:
+
+| Function | What it gives a caller |
+|---|---|
+| `login_lookup` | For an e-mail address: the user ID, the password hash, the tenants with their names and the roles |
+| `session_lookup` | For the hash of a session token: who and which tenant |
+| `host_lookup` | For a host ID: its tenant, public key and status |
+| `enroll_host` | A new host, for whoever has the hash of a usable token |
+| `throttle_attempt`, `throttle_forgive` | Count, block or clear login limits |
+
+So a known e-mail address leads to the user's tenant ID, and from there, within
+that tenant, the role's grants allow:
+
+- reading its memberships, sessions, tokens, hosts, public signing key and audit
+  log;
+- **adding a session for any member, which is a login as that user**, and adding
+  an enrollment token, with which to enroll a rogue host;
+- revoking hosts and tokens, **and undoing a revocation**, since the role may
+  update `hosts.status` and `enrollment_tokens.revoked_at`;
+- deleting used nonces, so that a captured agent request passes again within its
+  time window;
+- adding false audit entries, with any actor and time.
+
+They do not allow changing or deleting audit entries; reading the `users` or
+`login_throttle` tables directly; or changing passwords, memberships, roles,
+tenants or signing keys. Shown by `db/tests/catalog.rs`
+(`the_app_role_has_exactly_these_table_grants`,
+`the_app_role_cannot_change_the_audit_log`,
+`the_app_role_cannot_bypass_rls_and_owns_nothing`) and `db/tests/identity.rs`
+(`definer_functions_are_not_executable_by_public`,
+`a_temporary_table_does_not_deceive_a_definer_function`,
+`the_app_role_cannot_read_users_directly`). The list above follows from these
+grants; no test plays such an attack through. The API refuses to start as a role
+that row-level security would not bind (`api/tests/startup.rs`:
+`the_api_refuses_the_owner_database_role`).
+
+## Passwords, sessions and CSRF
+
+**Another web site, in the user's browser,** is meant to be stopped by
+`SameSite=Strict` and `HttpOnly` on the cookie, by the `X-CSRF-Token` header on
+every unsafe method, and on the login by the demand for `application/json`. The
+API sends no CORS headers. Tests: `api/tests/login.rs`
+(`a_correct_password_opens_a_session` for the attributes,
+`a_form_encoded_login_is_refused`) and `api/tests/csrf.rs`. No browser was used.
+
+**Whoever guesses passwords** gets 5 attempts per address and 30 per client
+address in 15 minutes (`login.rs`:
+`the_sixth_wrong_password_is_rate_limited_even_if_correct`,
+`many_addresses_from_one_client_are_rate_limited`; `db/tests/identity.rs`:
+`twenty_simultaneous_attempts_with_a_limit_of_five_allow_exactly_five`). Unknown
+address, wrong password and no membership answer alike
+(`a_wrong_password_an_unknown_user_and_a_user_without_membership_look_the_same`,
+`an_unknown_address_costs_as_much_as_a_wrong_password`). Failed and refused
+logins are not in the audit log; only the API's log shows them.
+
+**Whoever reads the database** finds Argon2id hashes (`passwords_are_stored_as_argon2id`)
+and the SHA-256 of session tokens, which is not a cookie
+(`the_database_stores_a_hash_not_the_cookie_value`).
+
+**Whoever has a session cookie** can read what the user can read, for up to 12
+hours. To change anything they also need the CSRF token, which cannot be made
+from the cookie (`csrf.rs`: `with_a_malformed_token_it_is_refused`). **Whoever
+sees the traffic gets both, and the password**: there is no TLS. Logout ends the
+session (`logging_out_ends_the_session`), as does suspending the tenant
+(`a_session_ends_when_its_tenant_is_suspended`).
+
+**Whoever has the session key** can compute CSRF tokens; it opens no session.
+Changing it does not end sessions.
+
+Passwords, cookies, CSRF tokens, enrollment tokens, their hashes, the session
+key, signatures, nonces and agent bodies were not in the log at any level in
+`api/tests/log_secrecy.rs` (`no_secret_is_logged_at_any_level`), for the
+requests that the test makes.
+
+## The enrollment token
+
+**Whoever has a usable token** can enroll hosts of their own into that one
+tenant, up to the uses left, until it expires or is revoked. For each they get
+the host and tenant IDs and the tenant's public signing key, and the host can
+check in. The token opens nothing else: no user route, no other host.
+
+**Controls.** Shown once, stored as a hash (`api/tests/enrollment_tokens.rs`:
+`the_token_is_shown_once`); 1 use and 24 hours by default, at most 10,000 and 7
+days (`defaults_are_one_use_and_24_hours`, `limits_are_enforced`); uses are
+counted atomically (`db/tests/tokens.rs`:
+`sixteen_racers_for_three_uses_enroll_exactly_three`,
+`a_revoke_racing_an_enrollment_never_enrolls_after_the_revoke`); only admins
+create and revoke (`api/tests/roles.rs`); every failure looks the same
+(`api/tests/enroll.rs`:
+`an_expired_an_exhausted_a_revoked_and_an_unknown_token_all_fail_the_same_way`).
+The agent takes it from standard input or a file, never as an argument
+(`agent/tests/enroll.rs`: `the_token_is_not_accepted_as_an_argument`).
+
+**Noticing and recovery.** Each enrollment has an audit entry naming the token
+(`enrollment_writes_one_audit_entry_and_no_token_in_it`). Revoke the token and
+each unknown host: revoking the token does not revoke the hosts it enrolled.
+There is no list of hosts yet; their IDs are in the audit log.
+
+## The agent request signature
+
+**What it stops.** A request counts only if the host's key signed its method,
+path and query, timestamp, nonce, host ID and body (`api/tests/agent_requests.rs`:
+the `an_altered_` tests, `a_request_signed_by_another_hosts_key_fails`,
+`host_a_cannot_act_as_host_b_of_another_tenant`). Enrollment is signed with the
+new key in a context of its own (`an_enrollment_signature_is_not_a_request_signature`,
+`api/tests/enroll.rs`: `a_signature_by_another_key_fails_and_uses_no_token_use`),
+and one key enrolls one host (`a_key_enrolled_in_one_tenant_cannot_enroll_in_another`).
+The private key is made on the host and not sent (`agent/tests/enroll.rs`:
+`the_private_key_never_appears_in_the_request`); its file is mode 0600
+(`the_key_file_is_private_and_the_directory_too`).
+
+**Replay.** A timestamp more than 300 seconds off either way is refused
+(`a_request_301_seconds_old_fails`, `a_request_301_seconds_ahead_fails`). Within
+the window a nonce counts once (`a_replayed_request_fails`,
+`of_simultaneous_copies_of_a_request_one_passes`). Nonces are kept 15 minutes,
+and the window is checked again after the nonce is recorded
+(`a_body_that_ends_after_the_window_is_too_late`). A host's old nonces are
+removed when its next one is recorded (`db/tests/hosts.rs`:
+`old_nonces_are_removed`). An enrollment's nonce is not stored: a copy is refused
+because the key is enrolled (`a_repeated_enrollment_makes_no_second_host`).
+
+The signature does not name the server, and answers are not signed: both rest on
+TLS. The agent refuses `http`, follows no redirect and checks certificates
+(`agent/tests/transport.rs`: `http_is_refused_without_the_setting`,
+`a_redirect_is_not_followed`, `an_untrusted_certificate_is_refused`). Only a
+debug build has `--allow-insecure-http`; `just release-flags` checks the release
+binary. With that option the token and every request cross the network in clear.
 
 ## Stolen host key
 
-**The attacker can** pose as that one host: send false inventory and job results,
-so it looks patched or healthy, and fetch that host's jobs. With root on the
-host, the attacker already controls it, including the stored tenant public key.
+**The attacker can** pose as that one host: today, check in, which changes the
+host's "last seen" time. From Milestone 3 on they will be able to send false
+inventory and job results, so that it looks patched or healthy, and to fetch
+that host's jobs. With root on the host, the attacker already controls it,
+including the stored tenant public key.
 
-**Limits.** The key will be made on the host and never sent (rule 2). Requests
-will be bound to the host ID, with timestamp and nonce checks (rules 5, 6). A
+**Limits.** The key is made on the host and never sent (rule 2). Requests are
+bound to the host ID, with timestamp and nonce checks (rules 5, 6), as above. A
 host key will not be able to sign jobs (rule 13), and a job will name one host
 and tenant (rules 8, 10).
 
-**Noticing it.** The spec defines no detection of a copied key. Signs would be
-conflicting boot IDs or inventory, or check-ins that do not match the real host.
-Success will be judged from what the host reports, so check a suspect host
-directly.
+**Noticing it.** The spec defines no detection of a copied key, and nothing
+detects one. Signs would be conflicting boot IDs or inventory, or check-ins that
+do not match the real host. Success will be judged from what the host reports,
+so check a suspect host directly.
 
-**Recovery.** Revoke the host; its requests will then be rejected (rule 6). Clean
-or rebuild it, then enroll it again with a new token and key (rules 1 to 3).
+**Recovery.** Revoke the host; its requests are then rejected (rule 6;
+`api/tests/agent_requests.rs`: `a_revoked_host_fails`). Clean or rebuild it,
+then enroll it again with a new token and key (rules 1 to 3).
 
 ## Compromised API server
 
 **The attacker can**
 
-- Read and change what the API's database access allows. Row-level security will
-  not stop this: the API itself will choose the tenant for each transaction.
-- Capture passwords at login, use sessions, and create enrollment tokens.
+- Read and change what the API's database access allows. Row-level security does
+  not stop this: the API itself chooses the tenant for each transaction (see
+  [tenant isolation](#tenant-isolation)).
+- Capture passwords at login, use sessions, read the session key, and create
+  enrollment tokens.
 - Hide or delay jobs and results, and show a false dashboard.
 - Write job and approval records that `signer` will accept. This is the known
   limit below, reached through the API's write access; the spec defines no
@@ -111,44 +280,55 @@ or rebuild it, then enroll it again with a new token and key (rules 1 to 3).
 - Serve a malicious agent package from the release endpoint. The spec requires
   signed agent updates only before customer use.
 
-**Limits.** The API will have no signing key (rule 13). It will not be able to
-alter a signed job (rule 9) or make an enrolled helper run it twice or after
-expiry (rules 8, 10). There will be no shell action (rule 11), and package names
-will be validated (rule 12). A new tenant key will need the current key's
-signature (rule 15). Passwords will be hashed with Argon2id (rule 16). Secrets
-will not be logged (rule 19).
+**Limits.** The API has no signing key (rule 13). It will not be able to alter a
+signed job (rule 9) or make an enrolled helper run it twice or after expiry
+(rules 8, 10). There will be no shell action (rule 11), and package names will be
+validated (rule 12). A new tenant key will need the current key's signature
+(rule 15). Passwords are hashed with Argon2id (rule 16). Secrets are not logged
+by the code as it is (rule 19), which does not bind changed code.
 
-**Noticing it.** Planned (rule 18): the application role will not be able to
-update or delete the audit log. A compromised API will still be able to omit
-entries or add false ones. The spec defines no intrusion detection. Look for
-jobs, users, tokens or hosts that no person recognises.
+**Noticing it.** The application role cannot update or delete the audit log
+(rule 18; `db/tests/catalog.rs`: `the_app_role_cannot_change_the_audit_log`). A
+compromised API can still omit entries or add false ones. The spec defines no
+intrusion detection. Look for jobs, users, tokens or hosts that no person
+recognises.
 
 **Recovery.** Take the API offline and redeploy from a known good build. Rotate
 its database credentials, any AWS credentials it could reach, and the session
-secret. End all sessions, reset passwords, revoke tokens. Review jobs and
-approvals in the window. Re-enroll, from a clean server, every host enrolled in
-that window.
+secret. End all sessions, reset passwords, revoke tokens. Changing the session
+secret ends no session, and there is no command for the first two: today they are
+done in the database as the owner. Check that no revoked host or token was made
+usable again. Review jobs and approvals in the window. Re-enroll, from a clean
+server, every host enrolled in that window.
 
 ## Compromised admin account
 
-**The attacker can** manage users and tokens (rule 17): add accounts, including
-their own operator and approver, and create tokens that enroll rogue hosts.
-With those accounts they can create and approve upgrades and reboots. The
-two-person rule will not stop one attacker who controls two accounts, and will
-not apply to a tenant with fewer than two approvers.
+**The attacker can** today: create enrollment tokens that enroll rogue hosts,
+revoke tokens and hosts, and read the audit log. Rule 17 also gives an admin the
+users; there is no route for that yet. Once there is, and jobs exist, they will
+be able to add accounts, including their own operator and approver, and create
+and approve upgrades and reboots. The two-person rule will not stop one attacker
+who controls two accounts, and will not apply to a tenant with fewer than two
+approvers.
 
-**Limits.** Tokens will be limited in uses and will expire, by default within 24
-hours (rule 1). Jobs will be limited to the three actions (rule 11). The account
-will not be able to sign jobs (rule 13) or reach another tenant. Login
-protections (rule 16) will make takeover harder. The spec has no second login
-factor.
+**Limits.** Tokens are limited in uses and expire, by default after 24 hours
+(rule 1). Only admins manage tokens and revoke hosts (`api/tests/roles.rs`:
+`each_role_can_do_what_the_table_says`). The account reaches no other tenant
+(see [tenant isolation](#tenant-isolation)). Jobs will be limited to the three
+actions (rule 11), and the account will not be able to sign them (rule 13). Login
+limits (rule 16) make guessing slower. The spec has no second login factor.
 
-**Noticing it.** Planned (rule 18): every state change will have an audit entry
-in the same transaction, including new users, tokens and approvals.
+**Noticing it.** Every state change through the API has an audit entry in the
+same transaction (rule 18; `api/tests/audit_log.rs`:
+`each_state_changing_route_writes_one_audit_entry_with_the_actor`;
+`db/tests/audit.rs`: `a_rolled_back_change_leaves_no_audit_entry`). Check-ins and
+failed logins are not audited.
 
-**Recovery.** Disable the account and end its sessions. Remove accounts it
-created, revoke its tokens and the hosts they enrolled, cancel its rollouts, and
-read the audit log for the whole period.
+**Recovery.** Revoke the account's tokens and every host they enrolled, and read
+the audit log for the whole period. **No route or command disables a user,
+changes a password or ends another user's sessions.** Today that is done in the
+database as the owner: removing the membership ends the user's sessions in that
+tenant.
 
 ## Compromised signing key
 
@@ -184,6 +364,31 @@ Someone who controls the database will be able to forge an approval that
 from that database. The later fix is approvals signed by the user's own hardware
 key.
 
+## Known limits
+
+None of these is fixed. "No milestone" means that none is set.
+
+| Limit | Consequence | To be closed |
+|---|---|---|
+| The API and the dashboard are plain HTTP on the network, on `PUBLISH_ADDR` (`0.0.0.0` by default) | A password or session cookie used from another device crosses the network in clear. Browsers drop a `Secure` cookie from a plain-HTTP address other than localhost, so a dashboard login from another device will not work (no browser was tried, and there is no login page yet) | When TLS exists; the owner has not decided |
+| The login limit per client address, behind Docker's published port. **Not measured** whether clients on the network keep their own address | If each keeps it, the limit works per device. If all share one, 30 bad logins from anyone block every login for 15 minutes | No milestone |
+| Five attempts against a known address, from anyone, block it | Its owner cannot log in for 15 minutes | By design |
+| No limit on simultaneous Argon2id checks (about 19 MiB each; the blocking pool allows 512 threads) | Many logins at once, from many clients, could exhaust memory | No milestone |
+| No time limit on a slow request body (login and agent routes) | Slow senders can hold connections open | No milestone |
+| The app role's password is part of an `ALTER ROLE` statement | A server with `log_statement` set to `ddl` or `all` logs it | No milestone |
+| The local owner of the database is a superuser | Row-level security does not bind it; a run with another owner was done by hand only | No milestone |
+| `login_throttle` rows and expired sessions are never removed, nor the old nonces of a host that sends nothing more | The tables grow | No milestone |
+| Revocation is not checked again inside an agent request's transaction | A request already past the host lookup can complete after the admin's revocation returned | Milestone 3 must, before agents claim jobs |
+| Each agent handler must call `VerifiedAgent::commit()`, and the compiler does not enforce it | A handler that omits it would answer without keeping its changes or the nonce | Milestone 3 must, before agents claim jobs |
+| An authentic agent request whose handler fails does not use up its nonce | The same request can be sent again within its window | By design |
+| A lost `201` on enrollment | The agent discards its key. A host may exist that an administrator must revoke; enroll again with a new key and usually a new token | No milestone |
+| The agent trusts the system's certificate store, and `SSL_CERT_FILE` or `SSL_CERT_DIR` can replace it (no test shows this) | Whoever controls the agent's environment chooses whom it trusts. Verification cannot be turned off | No milestone |
+| The owner of the agent's state directory is not checked, and the tenant's public key is kept there | The agent user can change that key; rule 4 wants a root-owned file written by an installer | No milestone |
+| The release build's `https_only` setting has no test of its own | The URL check refuses `http` first, and `just release-flags` runs the release binary against an `http` URL | No milestone |
+| Two `devtool seed` runs at the same moment on a new database | They can create two "Local development" tenants | No milestone |
+| No user management | See [compromised admin account](#compromised-admin-account) | No milestone |
+| No OpenAPI document (spec section 8) | Clients have the README only | No milestone |
+
 ## What local testing cannot show
 
 The emulator does not enforce IAM, KMS key policies or S3 bucket policies as AWS
@@ -191,3 +396,5 @@ does. No local test shows that only `signer` can sign, or that a bucket is
 closed. Milestone 8 will have to show that the `api` role is denied `kms:Sign`
 and that only `signer` is allowed. The spec has no check for bucket policies; we
 propose that the reviewer adds one.
+
+The API container has the emulator's credentials, as `worker` and `signer` do.
