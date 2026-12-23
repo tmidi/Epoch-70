@@ -216,6 +216,26 @@ async fn a_repeated_enrollment_makes_no_second_host() {
     assert_eq!(uses_and_hosts(&app, tenant.id).await, (1, 1));
 }
 
+#[tokio::test]
+async fn a_key_enrolled_in_one_tenant_cannot_enroll_in_another() {
+    let app = TestApp::new().await;
+    let a = app.tenant_with_users().await;
+    let b = app.tenant_with_users().await;
+    let agent = app.enrolled_agent(&a).await;
+    let token = token(&app, &b).await;
+
+    let body = enroll_body(&agent.key, &token);
+    app.send(enrollment(&agent.key, &body).build())
+        .await
+        .assert_error(409, "conflict");
+
+    // No host, and no use of the token: it still enrolls a host with its own key.
+    assert_eq!(uses_and_hosts(&app, b.id).await, (0, 0));
+    try_enroll(&app, &token).await.assert_status(201);
+    // The host in the first tenant is untouched.
+    app.send(agent.checkin().build()).await.assert_status(200);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_simultaneous_requests_with_a_single_use_token_enroll_exactly_one_host() {
     let app = Arc::new(TestApp::new().await);

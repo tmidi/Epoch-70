@@ -137,6 +137,8 @@ async fn no_secret_is_logged_at_any_level() {
     assert!(log.contains(&refusal), "{refusal} is not in:\n{log}");
 
     let cookie_hash = Sha256::digest(b64url_decode(&session.cookie).unwrap());
+    // Of the whole text, prefix included: what the database stores.
+    let token_hash = Sha256::digest(token);
     let mut secrets = vec![
         ("the password", PASSWORD.to_owned()),
         ("the wrong password", WRONG_PASSWORD.to_owned()),
@@ -145,6 +147,11 @@ async fn no_secret_is_logged_at_any_level() {
         ("the cookie's hash", hex(&cookie_hash)),
         ("the CSRF token", session.csrf.clone()),
         ("the enrollment token", token[4..].to_owned()),
+        ("the enrollment token's hash", hex(&token_hash)),
+        (
+            "the enrollment token's hash as a list",
+            format!("{:?}", token_hash.as_slice()),
+        ),
         ("the session key in hex", hex(&SESSION_KEY)),
         ("the session key in base64url", b64url_encode(&SESSION_KEY)),
         ("the session key as a list", "[90, 90, 90".to_owned()),

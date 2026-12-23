@@ -21,8 +21,14 @@ use crate::{ApiError, AppState};
 
 /// How long a used nonce is remembered. A request passes from 5 minutes before its
 /// timestamp to 5 minutes after it: a nonce forgotten earlier could be used again.
-const NONCE_KEEP: Duration = Duration::from_mins(10);
-const _: () = assert!(NONCE_KEEP.as_secs() >= 2 * MAX_CLOCK_SKEW_SECONDS.unsigned_abs());
+const NONCE_KEEP: Duration = Duration::from_mins(15);
+/// The part of it beyond those 10 minutes. The window is read from this process's
+/// clock and the age of a nonce from the database's: either may be set, and two
+/// processes may disagree.
+const CLOCK_MARGIN: Duration = Duration::from_mins(5);
+const _: () = assert!(
+    NONCE_KEEP.as_secs() >= 2 * MAX_CLOCK_SKEW_SECONDS.unsigned_abs() + CLOCK_MARGIN.as_secs()
+);
 
 const MALFORMED: &str = "a header is missing, repeated or malformed";
 const LATE: &str = "the timestamp is more than 5 minutes off";
@@ -174,8 +180,7 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 /// True when `timestamp` is at most 5 minutes from `now`, to the fraction of a
-/// second. Whole seconds alone would let a request pass for up to a second longer
-/// than its nonce is kept.
+/// second. Whole seconds alone would let a request pass for up to a second longer.
 fn in_window(timestamp: i64, now: OffsetDateTime) -> bool {
     let second = now.unix_timestamp();
     let rounded_up = second + i64::from(now.nanosecond() > 0);

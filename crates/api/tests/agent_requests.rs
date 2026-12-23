@@ -400,6 +400,28 @@ async fn an_enrollment_signature_is_not_a_request_signature() {
     }
 }
 
+/// Every route under `/agent/v1` but the enrollment, with a body that it takes.
+fn signed_routes() -> [(Method, &'static str, &'static [u8]); 1] {
+    [(Method::POST, CHECKIN, BODY)]
+}
+
+#[tokio::test]
+async fn every_agent_route_refuses_an_unsigned_request() {
+    let app = TestApp::new().await;
+    let (_, agent) = new_agent(&app).await;
+    for (method, path, body) in signed_routes() {
+        let signed = agent.signed(method.as_str(), path, body);
+        let mut unsigned = signed.clone();
+        unsigned.headers.clear();
+        app.send(unsigned.build())
+            .await
+            .assert_error(401, "agent_auth_failed");
+        // Nothing else is wrong with it.
+        let response = app.send(signed.build()).await;
+        assert!(response.status.is_success(), "{path}: {response:?}");
+    }
+}
+
 /// Every way to send `good` with a header missing, repeated or in a form that the
 /// agent does not write.
 fn with_bad_headers(good: &AgentRequest) -> Vec<AgentRequest> {

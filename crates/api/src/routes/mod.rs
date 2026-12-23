@@ -65,6 +65,7 @@ fn user_routes() -> Router<AppState> {
 /// What the agents use. Not nested: a nested handler sees a path without the
 /// prefix, and the signature covers the whole path. The handler of a new route takes
 /// a `VerifiedAgent`, see `agent_auth`.
+/// Add a new route to the table `signed_routes` in `tests/agent_requests.rs`.
 fn agent_routes() -> Router<AppState> {
     let enrollment = Router::new()
         .route("/agent/v1/enroll", post(agent::enroll))
