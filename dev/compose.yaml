@@ -96,6 +96,10 @@ services:
       <<: *emulator-env
       # Inside the emulator's namespace only: PUBLISH_ADDR decides who reaches it.
       API_BIND: 0.0.0.0:3000
+      # The role that row-level security holds back, never the owner. Only `just
+      # dev` and `just dev-check` need the password, and they refuse an empty one.
+      APP_DATABASE_URL: "postgres://patchfleet_app:${APP_DATABASE_PASSWORD:-}@postgres:5432/patchfleet"
+      SESSION_KEY_SECRET_ID: patchfleet-local/session-key
 
   worker:
     <<: *service

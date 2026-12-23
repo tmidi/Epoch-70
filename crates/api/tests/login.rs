@@ -126,6 +126,15 @@ async fn a_wrong_password_an_unknown_user_and_a_user_without_membership_look_the
         assert_eq!(refused.text, wrong.text, "{email}");
         assert_eq!(refused.headers, wrong.headers, "{email}");
     }
+    // The limit does not tell that this password is right either.
+    for _ in 0..4 {
+        app.try_login(&outsider.email, PASSWORD)
+            .await
+            .assert_status(401);
+    }
+    app.try_login(&outsider.email, PASSWORD)
+        .await
+        .assert_error(429, "rate_limited");
 }
 
 #[tokio::test]

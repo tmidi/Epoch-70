@@ -23,6 +23,13 @@ remove_hint_for() {
 # Unquoted, here and below: one argument per service name.
 remove_hint=$(remove_hint_for $app_services)
 
+# Fails when dev/local.env is from before the database role of the API existed:
+# `api` must not start with an empty password.
+check_app_password() {
+    [ -n "$APP_DATABASE_PASSWORD" ] ||
+        fail "dev/local.env has no APP_DATABASE_PASSWORD: run \`just up\`, which adds it"
+}
+
 # check_published <container port> <address:port> <setting>
 #
 # Fails unless the emulator's container publishes the port there. `just up` fixed

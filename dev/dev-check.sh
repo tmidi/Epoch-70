@@ -24,9 +24,11 @@ for tool in docker curl; do
 done
 [ -f dev/local.env ] || fail "dev/local.env is missing: run \`just up\`"
 dev/preflight.sh emulator
+dev/preflight.sh postgres
 . dev/compose-env.sh
 . dev/app-containers.sh
 
+check_app_password
 check_published 3000 "$PUBLISH_ADDR:3000" PUBLISH_ADDR
 
 # The name of the one-off containers of the refusal checks.
@@ -128,6 +130,19 @@ wait_for() {
 wait_for "GET http://$address:3000/healthz" api_answers
 wait_for "GET http://$address:5173/" web_answers
 
+# The API looked for the user in the database, which it reaches as
+# patchfleet_app, and it does not start without its session key. The address is a
+# new one each time: five attempts with the same one would block it.
+login=$(curl --silent --noproxy '*' --max-time 30 --write-out '\n%{http_code}' \
+    --header 'Content-Type: application/json' \
+    --data "{\"email\":\"nobody-$(date +%s)-$$@dev-check.invalid\",\"password\":\"none\"}" \
+    "http://$address:3000/api/v1/session") || fail "POST /api/v1/session did not answer"
+if [ "${login##*$'\n'}" != 401 ] || [[ $login != *'"code":"invalid_credentials"'* ]]; then
+    printf '%s\n' "$login" >&2
+    fail "POST /api/v1/session with an unknown address did not answer 401 invalid_credentials"
+fi
+pass "POST /api/v1/session refuses an unknown user"
+
 # The body of GET <path> on the dev server; fails unless it is JavaScript served
 # with 200. A missing module can be answered with index.html and 200.
 javascript() {
@@ -148,9 +163,14 @@ pass "/src/main.tsx and a dependency it imports are served"
 
 web_env=$(compose --profile "*" exec -T web env) || fail "cannot read the web container's environment"
 # Names only: a value may be a secret.
-secrets=$(printf '%s\n' "$web_env" | cut -d= -f1 | grep -E '^(DATABASE_URL$|POSTGRES_PASSWORD$|AWS_)' || true)
+secrets=$(printf '%s\n' "$web_env" | cut -d= -f1 | grep -E '^(DATABASE_URL$|POSTGRES_PASSWORD$|APP_DATABASE_|SESSION_KEY_|AWS_)' || true)
 [ -z "$secrets" ] || fail "the web container has these variables: $(echo $secrets)"
 pass "the web container has no database or AWS variables"
+
+api_env=$(compose --profile "*" exec -T api env) || fail "cannot read the api container's environment"
+secrets=$(printf '%s\n' "$api_env" | cut -d= -f1 | grep -E '^(DATABASE_URL|POSTGRES_PASSWORD)$' || true)
+[ -z "$secrets" ] || fail "the api container has these variables: $(echo $secrets)"
+pass "the api container has no variable of the database's owner"
 
 # Each service must refuse a real AWS endpoint. `run` publishes no port, and the
 # guard exits before anything else happens. Detached and watched: a service that

@@ -187,13 +187,24 @@ fn service_environment_matches_emulator_env() {
         ("AWS_ENDPOINT_URL", "https://sqs.us-east-1.amazonaws.com"),
         ("AWS_REGION", "eu-west-1"),
         ("APP_ENV", "production"),
+        ("APP_DATABASE_URL", "postgres://from-the-shell"),
+        ("SESSION_KEY_SECRET_ID", "from-the-shell"),
+        ("APP_DATABASE_PASSWORD", "abc123"),
     ]);
     for name in SERVICES {
         let environment = &service(&config, name)["environment"];
         // Nothing beyond these: above all no AWS credentials.
         let mut names: Vec<&str> = expected.keys().map(String::as_str).collect();
         if name == "api" {
-            names.push("API_BIND");
+            names.extend(["API_BIND", "APP_DATABASE_URL", "SESSION_KEY_SECRET_ID"]);
+            assert_eq!(
+                environment["APP_DATABASE_URL"],
+                "postgres://patchfleet_app:abc123@postgres:5432/patchfleet"
+            );
+            assert_eq!(
+                environment["SESSION_KEY_SECRET_ID"],
+                "patchfleet-local/session-key"
+            );
         }
         names.sort_unstable();
         let mut set: Vec<&str> = environment
@@ -211,6 +222,26 @@ fn service_environment_matches_emulator_env() {
                 "{name}: {variable}"
             );
         }
+    }
+}
+
+#[test]
+fn only_the_api_gets_the_database_url() {
+    let config = resolved(&[
+        ("APP_DATABASE_PASSWORD", "app-password"),
+        ("POSTGRES_PASSWORD", "owner-password"),
+    ]);
+    for (name, service) in services(&config) {
+        let text = service.to_string();
+        assert_eq!(text.contains("app-password"), name == "api", "{name}");
+        assert_eq!(text.contains("APP_DATABASE"), name == "api", "{name}");
+        assert_eq!(text.contains("SESSION_KEY"), name == "api", "{name}");
+        // The owner's stays where it is needed.
+        assert_eq!(
+            text.contains("owner-password"),
+            name == "postgres",
+            "{name}"
+        );
     }
 }
 
@@ -301,7 +332,7 @@ fn load_settings(root: &Path, vars: &[(&str, &str)]) -> Output {
         .args([
             "-c",
             "set -euo pipefail; . dev/compose-env.sh; \
-             bash -c 'echo \"$PUBLISH_ADDR|$STACKPORT_PORT|$POSTGRES_PASSWORD|$HOST_UID|$HOST_GID\"'",
+             bash -c 'echo \"$PUBLISH_ADDR|$STACKPORT_PORT|$POSTGRES_PASSWORD|$HOST_UID|$HOST_GID|$APP_DATABASE_PASSWORD\"'",
         ])
         .envs(vars.iter().copied())
         .output()
@@ -371,17 +402,23 @@ fn the_calling_shell_cannot_override_local_env() {
         ("POSTGRES_PASSWORD", "from-the-shell"),
         ("HOST_UID", "0"),
         ("HOST_GID", "0"),
+        ("APP_DATABASE_PASSWORD", "from-the-shell"),
     ];
+    let password = "0123456789abcdef".repeat(3);
     let set = settings(
         "override",
-        "PUBLISH_ADDR=127.0.0.1\nSTACKPORT_PORT=8090\nPOSTGRES_PASSWORD=from-the-file\n",
+        &format!(
+            "PUBLISH_ADDR=127.0.0.1\nSTACKPORT_PORT=8090\nPOSTGRES_PASSWORD=from-the-file\n\
+             APP_DATABASE_PASSWORD={password}\n"
+        ),
         &shell,
     );
     assert_eq!(set[..3], ["127.0.0.1", "8090", "from-the-file"]);
-    assert_eq!(set[3..], [id("-u"), id("-g")]);
+    assert_eq!(set[3..], [id("-u"), id("-g"), password]);
 
     let defaults = settings("override-defaults", "", &shell);
     assert_eq!(defaults[..3], ["0.0.0.0", "8080", ""]);
+    assert_eq!(defaults[5], "");
 }
 
 #[test]
@@ -462,7 +499,9 @@ fn the_web_container_gets_no_secrets() {
     for name in web["environment"].as_object().into_iter().flatten() {
         let name = name.0.as_str();
         assert!(
-            !["DATABASE_URL", "POSTGRES_PASSWORD"].contains(&name) && !name.starts_with("AWS_"),
+            !["DATABASE_URL", "POSTGRES_PASSWORD"].contains(&name)
+                && !name.starts_with("AWS_")
+                && !name.starts_with("APP_DATABASE_"),
             "{name}"
         );
     }
@@ -632,6 +671,108 @@ fn a_good_stackport_port_is_accepted() {
     assert_eq!(set[1], "8090");
     let set = settings("no-port", "# STACKPORT_PORT=8090\n", &[]);
     assert_eq!(set[1], "8080");
+}
+
+#[test]
+fn a_bad_app_database_password_is_refused() {
+    let good = "0123456789abcdef".repeat(3);
+    let quoted = [
+        String::new(),
+        "secret/pw".to_owned(),
+        // It would end the password inside the URL.
+        format!("{good}@secret.example"),
+        format!(" {good}"),
+        good.to_uppercase(),
+        // Too short and too long.
+        "0123456789abcdef".to_owned(),
+        good.repeat(3),
+    ]
+    .map(|value| format!("APP_DATABASE_PASSWORD='{value}'\n"));
+    let mistyped = [
+        format!("APP_DATABASE_PASSWORD= {good}\n"),
+        format!("APP_DATABASE_PASSWORD ={good}\n"),
+        format!("APP_DATABASE_PASSWORD={good} {good}\n"),
+        "APP_DATABASE_PASSWORD=\n".to_owned(),
+        "APP_DATABASE_PASSWORD\n".to_owned(),
+    ];
+    for local_env in quoted.iter().chain(&mistyped) {
+        let output = source_compose_env("bad-app-password", local_env, &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "accepted {local_env:?}");
+        assert_eq!(stderr.lines().count(), 1, "{local_env:?}: {stderr}");
+        assert!(
+            stderr.contains("APP_DATABASE_PASSWORD"),
+            "{local_env:?}: {stderr}"
+        );
+        // Unlike the other settings, the value is not shown.
+        for part in ["secret", "0123456789"] {
+            assert!(!stderr.contains(part), "{local_env:?}: {stderr}");
+        }
+        assert!(output.stdout.is_empty(), "{local_env:?}");
+    }
+
+    let line = format!("export APP_DATABASE_PASSWORD=\"{good}\" # kept\n");
+    assert_eq!(settings("good-app-password", &line, &[])[5], good);
+    // `just up` adds it to a file without one, so that is no error here.
+    let set = settings("no-app-password", "# APP_DATABASE_PASSWORD=x\n", &[]);
+    assert_eq!(set[5], "");
+}
+
+/// Runs `just dev` and `just dev-check` with a running stack played by stubs, and
+/// a `dev/local.env` from before the role `patchfleet_app`.
+#[test]
+fn dev_without_the_app_role_settings_says_to_run_just_up() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for script in ["dev.sh", "dev-check.sh"] {
+        let root = scratch_checkout(&format!("old-env-{script}"));
+        for file in [script, "preflight.sh", "app-containers.sh", "port.sh"] {
+            std::fs::copy(
+                workspace().join("dev").join(file),
+                root.join("dev").join(file),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("dev/local.env"), "POSTGRES_PASSWORD=old\n").unwrap();
+        let emulator = root.join(".aws/emulator/9297");
+        std::fs::create_dir_all(&emulator).unwrap();
+        for file in ["ca.pem", "emulator_credentials"] {
+            std::fs::write(emulator.join(file), "").unwrap();
+        }
+        let bin = root.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let calls = root.join("docker-calls");
+        for (name, body) in [
+            ("docker", format!("echo \"$*\" >>'{}'", calls.display())),
+            ("curl", "printf ok".to_owned()),
+        ] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(bin.join(name), PermissionsExt::from_mode(0o755)).unwrap();
+        }
+
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let output = clean("bash")
+            .arg(root.join("dev").join(script))
+            .env("PATH", path)
+            .env("HOME", &root)
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{script}: {stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{script}: {stderr}");
+        assert!(
+            stderr.contains("APP_DATABASE_PASSWORD"),
+            "{script}: {stderr}"
+        );
+        assert!(stderr.contains("run `just up`"), "{script}: {stderr}");
+        // Docker was asked whether Postgres answers, and nothing else.
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert!(!calls.is_empty(), "{script}");
+        for call in calls.lines() {
+            assert!(call.contains("pg_isready"), "{script}: docker {call}");
+        }
+    }
 }
 
 #[test]

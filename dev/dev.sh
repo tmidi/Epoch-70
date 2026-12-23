@@ -60,6 +60,7 @@ print_urls() {
     done
 }
 
+check_app_password
 check_published 3000 "$PUBLISH_ADDR:3000" PUBLISH_ADDR
 check_free
 # Only `api` has the build section of the image the three services share.

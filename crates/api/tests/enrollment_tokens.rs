@@ -13,6 +13,7 @@ use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{AUDIT_LOG, Session, TOKENS, Tenant, TestApp, hex};
+use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -89,6 +90,10 @@ async fn the_token_is_shown_once() {
             "next_cursor": null,
         })
     );
+
+    let created_at = page["items"][0]["created_at"].as_str().unwrap();
+    let created_at = OffsetDateTime::parse(created_at, &Rfc3339).unwrap();
+    assert_eq!(created_at, stored.created_at);
 
     let database = TestDatabase::shared();
     assert_eq!(

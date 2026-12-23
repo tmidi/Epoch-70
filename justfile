@@ -41,7 +41,7 @@ seed:
 dev:
     exec dev/dev.sh
 
-# Check the app containers: they answer, hold no secrets and refuse real AWS.
+# Check the app containers: they answer, hold only the secrets they need and refuse real AWS.
 dev-check:
     exec dev/dev-check.sh
 

@@ -44,8 +44,8 @@ What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
     just check   # everything CI runs
     just dev     # api, worker, signer and web as containers, until Ctrl+C
 
-Every local service runs as a container. In Milestone 1 `api` answers
-`GET /healthz`, `worker` and `signer` only start and wait, and the dashboard is a
+Every local service runs as a container. `api` answers `GET /healthz` and
+the login, enrollment-token and audit-log routes under `/api/v1`, `worker` and `signer` only start and wait, and the dashboard is a
 page with a heading that does not call the API yet.
 
 The first `just dev`, `just check` and `just ui` build container images, which
@@ -73,8 +73,8 @@ Two checkouts on one machine share one stack, because the Compose project name
 is always `epoch70`: `just reset` in one also deletes the other's database. Every
 recipe ignores the shell's `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`,
 `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` and `COMPOSE_ENV_FILES`. It also takes
-`PUBLISH_ADDR`, `STACKPORT_PORT` and `POSTGRES_PASSWORD` from `dev/local.env`
-only, not from the shell. No variable can name another settings file, and a
+`PUBLISH_ADDR`, `STACKPORT_PORT`, `POSTGRES_PASSWORD` and `APP_DATABASE_PASSWORD`
+from `dev/local.env` only, not from the shell. No variable can name another settings file, and a
 `dev/.env` file is ignored. A `dev/local.env` that cannot be read to its end (no
 permission, a syntax error, a line that fails, Windows line endings) stops the
 recipe with one line.
@@ -99,10 +99,10 @@ Other recipes:
 |---|---|
 | `just down` | Stops the stack. The database is kept; the emulator's content is lost |
 | `just test-unit` | Rust tests that need no local services |
-| `just test-db` / `just test-emulator` | `db` tests / `devtool` tests against the stack |
+| `just test-db` / `just test-emulator` | `db` and `api` tests / `devtool` tests against the stack |
 | `just fmt` / `just lint` / `just deny` | One check each |
 | `just ui-check` | Fails unless StackPort lists the seeded queue and bucket |
-| `just dev-check` | Checks the app containers: the API and dashboard answer, the web container has no database or AWS variables, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; with none of the four there, it starts its own and removes them; in any other case (some missing or not running) it fails |
+| `just dev-check` | Checks the app containers: the API and dashboard answer, the API refuses an unknown user's login (so it reaches the database), the web container has no database or AWS variables, the API container none of the database owner's, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; with none of the four there, it starts its own and removes them; in any other case (some missing or not running) it fails |
 
 Ctrl+C or closing the terminal ends `just dev` and `just ui` with status 0.
 SIGTERM sent to the `just` process itself makes `just` exit 143, although the
@@ -133,7 +133,7 @@ container and seeds it again; what was in the emulator is lost. Until then
 With `just dev` running, another device opens:
 
 - the dashboard at `http://<machine address>:5173`
-- the API at `http://<machine address>:3000` (`/healthz` is the only route so far)
+- the API at `http://<machine address>:3000` (`/healthz`, and the routes under `/api/v1`, which need a login)
 
 `just dev` prints both, with the address your machine uses for its default route.
 This was tried from the development machine against its own network address, not
