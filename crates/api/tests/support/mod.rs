@@ -5,6 +5,8 @@
 // Each test file uses a part of it.
 #![allow(dead_code)]
 
+pub mod agent;
+
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 use axum::Router;
@@ -14,9 +16,12 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use patchfleet_api::{AppState, password, router};
 use patchfleet_db::testing::TestDatabase;
 use patchfleet_db::{
-    AuditRow, Db, Page, Provisioner, Role, TenantId, TokenRow, UserId, audit, tokens,
+    AuditRow, Db, Page, Provisioner, Role, TenantId, TokenId, TokenRow, UserId, audit, tokens,
 };
+use patchfleet_protocol::encoding::b64url_encode;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
 use tokio::sync::OnceCell;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -219,6 +224,32 @@ impl TestApp {
     pub async fn tokens(&self, tenant: TenantId) -> Vec<TokenRow> {
         let mut tx = self.db.begin(tenant).await.unwrap();
         tokens::list(&mut tx, ALL).await.unwrap().items
+    }
+
+    /// Creates an enrollment token past the API: its ID and its text. A negative
+    /// lifetime makes an expired one.
+    pub async fn enrollment_token(
+        &self,
+        tenant: &Tenant,
+        max_uses: u32,
+        lifetime: Duration,
+    ) -> (TokenId, String) {
+        let secret = [Uuid::new_v4().into_bytes(), Uuid::new_v4().into_bytes()].concat();
+        let token = format!("pfe_{}", b64url_encode(&secret));
+        let hash = Sha256::digest(&token).into();
+        let expires_at = OffsetDateTime::now_utc() + lifetime;
+        let mut tx = self.db.begin(tenant.id).await.unwrap();
+        let row = tokens::create(&mut tx, tenant.admin().id, &hash, max_uses, expires_at)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        (row.id, token)
+    }
+
+    /// A new host of `tenant`.
+    pub async fn enrolled_agent(&self, tenant: &Tenant) -> agent::TestAgent {
+        let (_, token) = self.enrollment_token(tenant, 1, Duration::HOUR).await;
+        agent::TestAgent::enroll(self, &token).await
     }
 }
 

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use axum::Json;
+use axum::extract::rejection::BytesRejection;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use patchfleet_db::DbError;
@@ -18,6 +19,15 @@ pub enum ApiError {
     TenantRequired,
     /// One answer for every reason why a login fails.
     InvalidCredentials,
+    /// One answer for every reason why an enrollment token is not valid.
+    EnrollmentTokenInvalid,
+    /// One answer for every reason why an agent's request is not authentic. The
+    /// reason is in the log only.
+    AgentAuthFailed,
+    /// The agent speaks a version of the protocol that this build does not.
+    UnsupportedProtocol,
+    /// A host with this public key exists.
+    Conflict,
     Unauthenticated,
     CsrfFailed,
     Forbidden,
@@ -47,6 +57,26 @@ impl ApiError {
                 StatusCode::UNAUTHORIZED,
                 "invalid_credentials",
                 "The e-mail address or the password is wrong.",
+            ),
+            Self::EnrollmentTokenInvalid => (
+                StatusCode::UNAUTHORIZED,
+                "enrollment_token_invalid",
+                "The enrollment token is not valid.",
+            ),
+            Self::AgentAuthFailed => (
+                StatusCode::UNAUTHORIZED,
+                "agent_auth_failed",
+                "The request could not be authenticated.",
+            ),
+            Self::UnsupportedProtocol => (
+                StatusCode::BAD_REQUEST,
+                "unsupported_protocol",
+                "This server does not support that protocol_version.",
+            ),
+            Self::Conflict => (
+                StatusCode::CONFLICT,
+                "conflict",
+                "A host with this public key is enrolled already.",
             ),
             Self::Unauthenticated => (
                 StatusCode::UNAUTHORIZED,
@@ -115,5 +145,16 @@ impl From<DbError> for ApiError {
     fn from(error: DbError) -> Self {
         tracing::error!(%error, "a database operation failed");
         Self::Internal
+    }
+}
+
+/// The body was too large, or did not arrive.
+impl From<BytesRejection> for ApiError {
+    fn from(rejection: BytesRejection) -> Self {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::PayloadTooLarge
+        } else {
+            Self::InvalidRequest("The body could not be read.")
+        }
     }
 }

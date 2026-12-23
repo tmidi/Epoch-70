@@ -1711,6 +1711,7 @@ dependencies = [
  "aws-sdk-secretsmanager",
  "axum",
  "hmac",
+ "p256",
  "patchfleet-appenv",
  "patchfleet-db",
  "patchfleet-protocol",

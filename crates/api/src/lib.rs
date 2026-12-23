@@ -1,5 +1,6 @@
 //! The HTTP interface of the API service.
 
+mod agent_auth;
 pub mod authz;
 mod csrf;
 mod error;

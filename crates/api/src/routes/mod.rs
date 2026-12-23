@@ -1,5 +1,6 @@
 //! Every route of the API, and what they share.
 
+mod agent;
 mod audit_log;
 mod enrollment_tokens;
 mod session;
@@ -7,8 +8,9 @@ mod session;
 use std::time::Instant;
 
 use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, FromRequest, MatchedPath, Request};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, post};
@@ -20,6 +22,9 @@ use crate::{ApiError, AppState};
 /// The largest body of a request under `/api/v1`.
 const MAX_BODY_BYTES: usize = 4 * 1024;
 
+/// The largest body of an enrollment.
+const MAX_ENROLL_BYTES: usize = 16 * 1024;
+
 /// Every route of the API. Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the login limits need
 /// the client's address.
@@ -27,6 +32,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api/v1", user_routes())
+        .merge(agent_routes())
         .fallback(|| async { ApiError::NotFound })
         .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
         .layer(middleware::from_fn(log_request))
@@ -49,6 +55,14 @@ fn user_routes() -> Router<AppState> {
         .route("/enrollment-tokens/{id}", delete(enrollment_tokens::revoke))
         .route("/audit-log", get(audit_log::list))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+/// What the agents use. Not nested: a nested handler sees a path without the
+/// prefix, and the signature covers the whole path.
+fn agent_routes() -> Router<AppState> {
+    Router::new()
+        .route("/agent/v1/enroll", post(agent::enroll))
+        .layer(DefaultBodyLimit::max(MAX_ENROLL_BYTES))
 }
 
 /// Logs the matched route, never the path: a path, a header or a body can hold a
@@ -79,16 +93,9 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for JsonBody<T> {
         if !is_json(request.headers()) {
             return Err(ApiError::UnsupportedMediaType);
         }
-        let body: Bytes = request.extract().await.map_err(|rejection| {
-            let rejection: axum::extract::rejection::BytesRejection = rejection;
-            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                ApiError::PayloadTooLarge
-            } else {
-                ApiError::InvalidRequest("The body could not be read.")
-            }
-        })?;
+        let body: Result<Bytes, BytesRejection> = request.extract().await;
         // The parser's message is dropped: it can quote a password.
-        serde_json::from_slice(&body)
+        serde_json::from_slice(&body?)
             .map(JsonBody)
             .map_err(|_| ApiError::InvalidRequest("The body is not the JSON this route takes."))
     }
