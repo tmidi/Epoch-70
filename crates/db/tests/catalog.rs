@@ -24,10 +24,13 @@ async fn every_table_with_a_tenant_id_has_forced_rls_and_a_policy() {
         assert!(forced, "{table}: row-level security is not forced");
         assert!(not_null, "{table}: {column} may be null");
 
-        let policies: Vec<(String, String, String, String, bool)> = sqlx::query_as(
+        // Restrictive ones only take away: see
+        // `the_restrictive_policies_are_exactly_these`.
+        let permissive: Vec<(String, String, String, String, bool)> = sqlx::query_as(
             "SELECT coalesce(qual, ''), coalesce(with_check, ''), cmd, permissive,
                     roles = '{patchfleet_definer}'
-             FROM pg_policies WHERE schemaname = 'public' AND tablename = $1",
+             FROM pg_policies
+             WHERE schemaname = 'public' AND tablename = $1 AND permissive <> 'RESTRICTIVE'",
         )
         .bind(&table)
         .fetch_all(&mut owner)
@@ -37,10 +40,14 @@ async fn every_table_with_a_tenant_id_has_forced_rls_and_a_policy() {
             "({column} = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
         );
         let (tenant, others): (Vec<_>, Vec<_>) =
-            policies.iter().partition(|(using, check, cmd, kind, _)| {
+            permissive.iter().partition(|(using, check, cmd, kind, _)| {
                 *using == expected && *check == expected && cmd == "ALL" && kind == "PERMISSIVE"
             });
-        assert_eq!(tenant.len(), 1, "{table}: no tenant policy in {policies:?}");
+        assert_eq!(
+            tenant.len(),
+            1,
+            "{table}: no tenant policy in {permissive:?}"
+        );
         // Permissive policies add up: one for any other role would let the
         // services see more than their tenant.
         assert!(
@@ -48,6 +55,31 @@ async fn every_table_with_a_tenant_id_has_forced_rls_and_a_policy() {
             "{table}: a further policy is not for patchfleet_definer alone: {others:?}"
         );
     }
+}
+
+/// What the services may not do within their tenant.
+#[tokio::test]
+async fn the_restrictive_policies_are_exactly_these() {
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT concat_ws(' | ', tablename, policyname, cmd, roles::text, qual, with_check)
+         FROM pg_policies WHERE schemaname = 'public' AND permissive = 'RESTRICTIVE'
+         ORDER BY tablename COLLATE \"C\", policyname COLLATE \"C\"",
+    )
+    .fetch_all(&mut owner().await)
+    .await
+    .unwrap();
+    // The table, the name, the command, the roles, USING and WITH CHECK.
+    assert_eq!(
+        policies,
+        [
+            "agent_nonces | fresh_nonces_stay | DELETE | {patchfleet_app} \
+             | (seen_at < (now() - '00:10:00'::interval))",
+            "enrollment_tokens | revocation_is_final | UPDATE | {patchfleet_app} \
+             | (revoked_at IS NULL) | true",
+            "hosts | revocation_is_final | UPDATE | {patchfleet_app} \
+             | (status = 'active'::text) | true",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -156,11 +188,23 @@ async fn the_app_role_has_exactly_these_table_grants() {
         grants,
         [
             "agent_nonces DELETE",
-            "agent_nonces INSERT",
+            "agent_nonces INSERT(host_id)",
+            "agent_nonces INSERT(nonce)",
+            "agent_nonces INSERT(tenant_id)",
             "agent_nonces SELECT",
-            "audit_log INSERT",
+            "audit_log INSERT(action)",
+            "audit_log INSERT(actor_id)",
+            "audit_log INSERT(actor_type)",
+            "audit_log INSERT(details)",
+            "audit_log INSERT(target_id)",
+            "audit_log INSERT(target_type)",
+            "audit_log INSERT(tenant_id)",
             "audit_log SELECT",
-            "enrollment_tokens INSERT",
+            "enrollment_tokens INSERT(created_by)",
+            "enrollment_tokens INSERT(expires_at)",
+            "enrollment_tokens INSERT(max_uses)",
+            "enrollment_tokens INSERT(tenant_id)",
+            "enrollment_tokens INSERT(token_hash)",
             "enrollment_tokens SELECT",
             "enrollment_tokens UPDATE(revoked_at)",
             "hosts SELECT",
@@ -168,7 +212,10 @@ async fn the_app_role_has_exactly_these_table_grants() {
             "hosts UPDATE(status)",
             "memberships SELECT",
             "sessions DELETE",
-            "sessions INSERT",
+            "sessions INSERT(expires_at)",
+            "sessions INSERT(tenant_id)",
+            "sessions INSERT(token_hash)",
+            "sessions INSERT(user_id)",
             "sessions SELECT",
             "tenant_signing_keys SELECT",
             "tenants SELECT",

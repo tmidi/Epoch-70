@@ -59,8 +59,8 @@ No test is about P13.
 - A lost `201` can leave a host that an administrator must revoke.
 - A request whose handler fails does not use up its nonce.
 - Each agent handler must call `VerifiedAgent::commit()`; the compiler does not
-  enforce it. Revocation is not re-checked inside that transaction. Milestone 3
-  must close both before agents claim jobs.
+  enforce it. Only a check-in notices a revocation inside that transaction.
+  Milestone 3 must close both before agents claim jobs.
 
 ## Rejected
 

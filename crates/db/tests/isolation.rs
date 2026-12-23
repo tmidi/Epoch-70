@@ -12,6 +12,9 @@ use sqlx::{AssertSqlSafe, PgConnection};
 use support::{REFUSED, app, begin, create_tenant, owner, refusal, tenant_column, tenant_tables};
 use tokio::sync::OnceCell;
 
+/// SQLSTATE `foreign_key_violation`.
+const REFERENCED: &str = "23503";
+
 /// SQLSTATE `unique_violation`.
 const DUPLICATE: &str = "23505";
 
@@ -65,8 +68,10 @@ const FIXTURES: [(&str, Option<&str>); 8] = [
     (
         "agent_nonces",
         Some(
-            "INSERT INTO agent_nonces (tenant_id, host_id, nonce)
-             SELECT tenant_id, id, '\\x01' FROM hosts WHERE tenant_id = $1::uuid",
+            // Old enough that the services may delete it: only the tenant is then
+            // wrong with a DELETE from another one.
+            "INSERT INTO agent_nonces (tenant_id, host_id, nonce, seen_at)
+             SELECT tenant_id, id, '\\x01', now() - interval '1 hour' FROM hosts WHERE tenant_id = $1::uuid",
         ),
     ),
     (
@@ -138,7 +143,11 @@ fn insert_json(table: &str) -> AssertSqlSafe<String> {
 fn assert_refused_by_policy(result: Result<impl Sized, sqlx::Error>, what: &str) {
     let (code, message) = refusal(result, what);
     assert_eq!(code, REFUSED, "{what}: {message}");
-    assert!(message.contains("row-level security"), "{what}: {message}");
+    // By the tenant's policy: the message names a restrictive one.
+    assert!(
+        message.contains("violates row-level security policy for table"),
+        "{what}: {message}"
+    );
 }
 
 #[tokio::test]
@@ -211,6 +220,19 @@ async fn a_tenant_cannot_reach_another_tenants_rows() {
             assert_eq!(changed, expected, "{table}: rows changed by {statement}");
             tx.commit().await.unwrap();
         }
+        // With B set the same DELETE reaches the row: it goes, or the rows that
+        // refer to it hold it back.
+        let mut tx = begin(&mut app, &b).await;
+        let reached = match sqlx::query(AssertSqlSafe(delete.clone()))
+            .bind(&b)
+            .execute(&mut *tx)
+            .await
+        {
+            Ok(done) => done.rows_affected() == 1,
+            result => refusal(result, &table).0 == REFERENCED,
+        };
+        assert!(reached, "{table}: {delete} with B set reached no row");
+        drop(tx);
 
         // UPDATE that gives A's own row to B.
         let mut tx = begin(&mut app, &a).await;

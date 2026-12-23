@@ -84,9 +84,8 @@ pub(super) async fn check_in(mut agent: VerifiedAgent) -> Result<impl IntoRespon
     supported(checkin.protocol_version)?;
     let host = agent.host_id;
     if !hosts::touch(agent.tx(), host).await? {
-        // It was there when its signature was checked, and hosts are never deleted.
-        tracing::error!(%host, tenant = %agent.tenant_id, "a check-in found no host to update");
-        return Err(ApiError::Internal);
+        // It was active when its signature was checked, and hosts are never deleted.
+        return Err(agent.revoked());
     }
     agent.commit().await?;
     Ok(Json(CheckinResponse {

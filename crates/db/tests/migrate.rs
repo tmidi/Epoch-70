@@ -65,7 +65,7 @@ async fn migrate_twice_applies_once() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         observed?,
         Observed {
-            first_run: 3,
+            first_run: 4,
             second_run: 0,
             public_can_create: false,
             public_can_use: false,

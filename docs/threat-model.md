@@ -128,24 +128,28 @@ that tenant, the role's grants allow:
 
 - reading its memberships, sessions, tokens, hosts, public signing key and audit
   log;
-- **adding a session for any member**: through the API it reads what that user can
-  read, for as long as its expiry allows. Unsafe methods need a CSRF token bound
-  to that user and tenant, and making one needs the session key, which is not in
-  the database. Moving the row of one's own session to another member does not
-  carry its token over (`api/tests/csrf.rs`:
+- **adding a session for any member**: through the API it reads what that user
+  can read, for as long as its expiry allows: 13 hours at most, after which a
+  new one is needed. Unsafe methods need a CSRF token bound to that user and
+  tenant, and making one needs the session key, which is not in the database.
+  Moving the row of one's own session to another member does not carry its token
+  over (`api/tests/csrf.rs`:
   `a_session_row_moved_to_another_member_cannot_change_anything`);
 - deleting sessions, which logs users out, and adding an enrollment token, with
   which to enroll a rogue host;
-- revoking hosts and tokens, **and undoing a revocation**, since the role may
-  update `hosts.status` and `enrollment_tokens.revoked_at`;
-- deleting used nonces, so that a captured agent request passes again within its
-  time window;
-- adding false audit entries, with any actor and time.
+- revoking hosts and tokens, and writing any time as an active host's "last seen";
+- **adding false audit entries, with any actor**. An entry can also hold a number
+  in its details that the API cannot read, and then the page of the audit log that
+  it is on answers `500`.
 
-They do not allow changing or deleting audit entries; reading the `users` or
-`login_throttle` tables directly; or changing passwords, memberships, roles,
-tenants or signing keys. Shown by `db/tests/catalog.rs`
-(`the_app_role_has_exactly_these_table_grants`,
+They do not allow undoing a revocation or changing a revoked host; deleting a
+nonce that a captured request could still use; choosing the ID or the time of an
+audit entry, session, token or nonce; a token for more than 10,000 uses or 8
+days (`db/tests/app_role_limits.rs`, migration 0004). Nor do they allow changing
+or deleting audit entries; reading the `users` or `login_throttle` tables
+directly; or changing passwords, memberships, roles, tenants or signing keys.
+Shown by `db/tests/catalog.rs` (`the_app_role_has_exactly_these_table_grants`,
+`the_restrictive_policies_are_exactly_these`,
 `the_app_role_cannot_change_the_audit_log`,
 `the_app_role_cannot_bypass_rls_and_owns_nothing`) and `db/tests/identity.rs`
 (`definer_functions_are_not_executable_by_public`,
@@ -154,8 +158,8 @@ tenants or signing keys. Shown by `db/tests/catalog.rs`
 grants; apart from the moved session, no test plays such an attack through. The
 direct access matters more than a forged session, since it includes the changes
 listed above, which the session cannot make through the API; what the session
-adds is read access that can outlast the injection. The API refuses to start as a role
-that row-level security would not bind (`api/tests/startup.rs`:
+adds is read access that can outlast the injection. The API refuses to start as
+a role that row-level security would not bind (`api/tests/startup.rs`:
 `the_api_refuses_the_owner_database_role`).
 
 ## Passwords, sessions and CSRF
@@ -312,9 +316,9 @@ recognises.
 its database credentials, any AWS credentials it could reach, and the session
 secret. End all sessions, reset passwords, revoke tokens. Changing the session
 secret ends no session, and there is no command for the first two: today they are
-done in the database as the owner. Check that no revoked host or token was made
-usable again. Review jobs and approvals in the window. Re-enroll, from a clean
-server, every host enrolled in that window.
+done in the database as the owner. The API's database role cannot make a revoked
+host or token usable again. Review jobs and approvals in the window. Re-enroll,
+from a clean server, every host enrolled in that window.
 
 ## Compromised admin account
 
@@ -393,7 +397,7 @@ None of these is fixed. "No milestone" means that none is set.
 | The app role's password is part of an `ALTER ROLE` statement | A server with `log_statement` set to `ddl` or `all` logs it | No milestone |
 | The local owner of the database is a superuser | Row-level security does not bind it; a run with another owner was done by hand only | No milestone |
 | Stale `login_throttle` rows, expired sessions and the old nonces of a host that sends nothing more are never cleaned up | The tables grow | No milestone |
-| Revocation is not checked again inside an agent request's transaction | A request already past the host lookup can complete after the admin's revocation returned | Milestone 3 must, before agents claim jobs |
+| Revocation is not checked again inside an agent request's transaction, except where the request updates its host's row, as a check-in does (`api/tests/revoked_in_flight.rs`) | Another kind of request, already past the host lookup, could complete after the admin's revocation returned | Milestone 3 must, before agents claim jobs |
 | Each agent handler must call `VerifiedAgent::commit()`, and the compiler does not enforce it | A handler that omits it would answer without keeping its changes or the nonce | Milestone 3 must, before agents claim jobs |
 | An authentic agent request whose handler fails does not use up its nonce | The same request can be sent again within its window | By design |
 | A lost `201` on enrollment | The agent discards its key. A host may exist that an administrator must revoke; enroll again with a new key and usually a new token | No milestone |
@@ -402,7 +406,7 @@ None of these is fixed. "No milestone" means that none is set.
 | The release build's `https_only` setting has no test of its own | The URL check refuses `http` first, and `just release-flags` runs the release binary against an `http` URL | No milestone |
 | Two `devtool seed` runs at the same moment on a new database | They can create two "Local development" tenants | No milestone |
 | Row-level security does not contain an SQL injection in the API | Such a flaw would reach any tenant whose ID it learns, within the app role's grants (see [tenant isolation](#tenant-isolation)) | No milestone |
-| The app role can undo a revocation of a host or token, delete used nonces and insert audit entries with any actor and time | Code that runs as that role can let a revoked host back in, let a captured request pass again and falsify the record | No milestone |
+| The app role can read every tenant by setting it, add sessions that read as any member, and insert audit entries with any actor | Code that runs as that role can read everything it has a grant on and add false entries to the record; it cannot undo a revocation, free a fresh nonce or choose an entry's time | No milestone |
 | Failed and rate-limited logins and refused agent requests are not audited | Guessing and forged requests show only in the API's log | No milestone |
 | Suspending and then reactivating a tenant clears no session, enrollment token or host | Whatever was stolen and has not expired or been revoked works again on reactivation | No milestone |
 | No route or command disables a user, changes a password or ends another user's sessions | A compromised account is dealt with in the database as the owner (see [compromised admin account](#compromised-admin-account)) | No milestone |

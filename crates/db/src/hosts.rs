@@ -222,7 +222,9 @@ pub async fn revoke(tx: &mut TenantTx, actor: Actor, id: HostId) -> Result<Revok
 }
 
 /// Notes that the host was heard from. Not audited. `false` when the tenant has no
-/// such host.
+/// such host or it is revoked, also when that happened after
+/// [`host_lookup`](Db::host_lookup): the policy `revocation_is_final` of migration
+/// 0004 hides revoked hosts from every update.
 #[must_use = "`false` means that nothing was noted"]
 pub async fn touch(tx: &mut TenantTx, id: HostId) -> Result<bool, DbError> {
     let updated = sqlx::query("UPDATE hosts SET last_seen_at = now() WHERE id = $1")

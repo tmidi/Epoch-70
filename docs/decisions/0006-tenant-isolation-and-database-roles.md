@@ -29,6 +29,10 @@ happen before the tenant is known.
   `host_lookup`. Their owner, `patchfleet_definer`, cannot log in, has no
   `BYPASSRLS`, and has its own policies and column grants on what they touch. So
   they behave the same whether or not the migration owner is a superuser.
+- **Migration 0004 limits `patchfleet_app` within a tenant too.** Restrictive
+  policies make revocations final and keep nonces for 10 minutes; column grants
+  leave IDs and times to the database; checks bound session and token lifetimes
+  and a token's uses, and give every audit actor but the system an ID.
 
 ## Tests that show it
 
@@ -42,7 +46,9 @@ In `crates/db/tests/`:
   without either fails; `every_other_table_is_a_known_global_table`,
   `foreign_keys_between_tenant_tables_include_tenant_id`,
   `the_app_role_has_exactly_these_table_grants`,
+  `the_restrictive_policies_are_exactly_these`,
   `the_definer_role_has_exactly_these_grants`
+- `app_role_limits.rs`: tries what migration 0004 forbids
 - `identity.rs`: `connecting_as_the_owner_is_refused` and the other
   `connecting_as_` tests, `definer_functions_are_not_executable_by_public`,
   `a_temporary_table_does_not_deceive_a_definer_function`

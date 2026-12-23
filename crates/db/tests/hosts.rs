@@ -225,3 +225,28 @@ async fn old_nonces_are_removed() {
     let old = "SELECT count(*) FROM agent_nonces WHERE tenant_id = $1 AND nonce = 'old'";
     assert_eq!(count(tenant.id, old).await, 1);
 }
+
+/// Beyond the 10 minutes that migration 0004 protects, the caller's retention
+/// decides.
+#[tokio::test]
+async fn nonces_within_the_callers_retention_stay() {
+    let tenant = new_tenant().await;
+    let db = db().await;
+    let host = enroll(&db, tenant).await;
+    use_nonce(&db, tenant, host, b"old").await;
+    as_owner(
+        tenant.id,
+        "UPDATE agent_nonces SET seen_at = seen_at - interval '800 seconds' WHERE tenant_id = $1",
+    )
+    .await;
+    let old = "SELECT count(*) FROM agent_nonces WHERE tenant_id = $1 AND nonce = 'old'";
+    for (keep, left) in [(900, 1), (700, 0)] {
+        let mut tx = db.begin(tenant.id).await.unwrap();
+        let keep = Duration::from_secs(keep);
+        hosts::record_nonce(&mut tx, host, b"new", keep)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(count(tenant.id, old).await, left, "{keep:?}");
+    }
+}

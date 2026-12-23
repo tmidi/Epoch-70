@@ -9,7 +9,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{FromRequest, Request};
 use axum::http::{HeaderMap, Method, Uri};
 use p256::ecdsa::VerifyingKey;
-use patchfleet_db::{HostId, HostStatus, NonceOutcome, TenantId, TenantTx, hosts};
+use patchfleet_db::{HostId, HostStatus, NonceOutcome, TenantTx, hosts};
 use patchfleet_protocol::encoding::b64url_decode;
 use patchfleet_protocol::{
     Context, HEADER_HOST, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, MAX_CLOCK_SKEW_SECONDS,
@@ -45,7 +45,6 @@ const LATE: &str = "the timestamp is more than 5 minutes off";
 /// Without `Debug`: the body must not reach a log.
 pub(crate) struct VerifiedAgent {
     pub host_id: HostId,
-    pub tenant_id: TenantId,
     /// Exactly the bytes that were signed.
     pub body: Bytes,
     tx: TenantTx,
@@ -55,6 +54,12 @@ impl VerifiedAgent {
     /// The transaction of this request, within the host's tenant.
     pub fn tx(&mut self) -> &mut TenantTx {
         &mut self.tx
+    }
+
+    /// The refusal of a host that was revoked after its request was authenticated.
+    /// It keeps nothing of the request.
+    pub fn revoked(self) -> ApiError {
+        refused(Some(self.host_id), "the host was revoked meanwhile")
     }
 
     /// Keeps the changes and the nonce: both or neither.
@@ -104,12 +109,7 @@ impl FromRequest<AppState> for VerifiedAgent {
         if !in_window(proof.timestamp, OffsetDateTime::now_utc()) {
             return Err(refused(host, LATE));
         }
-        Ok(VerifiedAgent {
-            host_id,
-            tenant_id: stored.tenant_id,
-            body,
-            tx,
-        })
+        Ok(VerifiedAgent { host_id, body, tx })
     }
 }
 

@@ -5,6 +5,7 @@
 use std::error::Error;
 use std::str::FromStr;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions, Connection, PgConnection};
@@ -72,6 +73,37 @@ impl TestDatabase {
             Err(error) => panic!("cannot search the test database: {error}"),
         }
     }
+
+    /// Returns once a statement in this database waits for another transaction. For
+    /// a test that must act while a request is half done: nothing else in the test
+    /// process may wait for one.
+    ///
+    /// # Panics
+    ///
+    /// When that does not happen within 10 seconds.
+    pub async fn wait_until_blocked(&self) {
+        match blocked(&self.owner_url).await {
+            Ok(true) => {}
+            Ok(false) => panic!("no statement waited for another transaction"),
+            Err(error) => panic!("cannot watch the test database: {error}"),
+        }
+    }
+}
+
+async fn blocked(owner_url: &str) -> Result<bool, sqlx::Error> {
+    let mut owner = PgConnection::connect(owner_url).await?;
+    let started = Instant::now();
+    let mut found = false;
+    while !found && started.elapsed() < Duration::from_secs(10) {
+        found = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&mut owner)
+        .await?;
+    }
+    owner.close().await?;
+    Ok(found)
 }
 
 async fn columns_containing(owner_url: &str, text: &str) -> Result<Vec<String>, sqlx::Error> {
