@@ -13,6 +13,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
+# The certificate list that reqwest's verifier carries for Android and WASM. Never
+# built for a platform of ours; cargo-deny looks at every platform.
+exceptions = [{ allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" }]
 
 [licenses.private]
 # Our own unpublished crates declare no license.

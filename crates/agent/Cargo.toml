@@ -6,3 +6,25 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# Nothing of the server is here: `tests/dependency_rules.rs` in devtool checks it.
+[dependencies]
+# `pem` and `alloc` write the key files; `getrandom` generates the key.
+p256 = { workspace = true, features = ["alloc", "getrandom", "pem"] }
+patchfleet-protocol.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
+uuid = { workspace = true, features = ["serde", "std"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["json"] }
+patchfleet-api = { path = "../api" }
+patchfleet-db = { workspace = true, features = ["testing"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync"] }
+uuid = { workspace = true, features = ["v4"] }

@@ -33,6 +33,9 @@ hmac = { version = "0.13.0", default-features = false }
 # `ecdsa` verifies, `pkcs8` parses the public key that KMS returns.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }
+# The agent's HTTP client. `rustls` uses aws-lc-rs, the provider the AWS SDK
+# already brings, and the system's certificate store.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 serde = { version = "1.0.230", default-features = false }
 serde_json = "1.0.157"
 sha2 = { version = "0.11.3", default-features = false }
