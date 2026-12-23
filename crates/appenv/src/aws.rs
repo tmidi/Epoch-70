@@ -8,7 +8,10 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use aws_config::{BehaviorVersion, ConfigLoader, Region, SdkConfig};
+/// What [`aws_sdk_config`] returns. For the crates that pass it on: only this one
+/// depends on `aws-config`.
+pub use aws_config::SdkConfig;
+use aws_config::{BehaviorVersion, ConfigLoader, Region};
 // Deprecated aliases, but the types they name live in `aws-runtime`, which
 // `aws-config` does not re-export.
 #[allow(deprecated)]

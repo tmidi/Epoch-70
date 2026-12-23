@@ -19,9 +19,8 @@ fn list(value: &Value) -> TestResult<&[Value]> {
     Ok(value.as_array().ok_or("expected an array")?)
 }
 
-/// The names of every package `root` depends on, directly or not, leaving out
-/// development dependencies.
-fn dependencies_of(root: &str) -> TestResult<BTreeSet<String>> {
+/// What `cargo metadata` says about the workspace and everything it depends on.
+fn metadata() -> TestResult<Value> {
     let output = Command::new(env!("CARGO"))
         .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +29,13 @@ fn dependencies_of(root: &str) -> TestResult<BTreeSet<String>> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("cargo metadata failed: {stderr}").into());
     }
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// The names of every package `root` depends on, directly or not, leaving out
+/// development dependencies.
+fn dependencies_of(root: &str) -> TestResult<BTreeSet<String>> {
+    let metadata = metadata()?;
     let mut names = BTreeMap::new();
     for package in list(&metadata["packages"])? {
         names.insert(text(&package["id"])?, text(&package["name"])?);
@@ -124,5 +129,28 @@ fn the_agent_has_no_server_dependencies() -> TestResult {
         forbidden.is_empty(),
         "patchfleet-agent depends on {forbidden:?}"
     );
+    Ok(())
+}
+
+/// Whatever builds an AWS configuration of its own goes around the guard of
+/// `appenv`. The tests of a crate may depend on `aws-config`; none does.
+#[test]
+fn only_appenv_depends_on_aws_config() -> TestResult {
+    let metadata = metadata()?;
+    let members = list(&metadata["workspace_members"])?;
+    let mut dependents = Vec::new();
+    for package in list(&metadata["packages"])? {
+        if !members.contains(&package["id"]) {
+            continue;
+        }
+        for dependency in list(&package["dependencies"])? {
+            if text(&dependency["name"])? == "aws-config"
+                && dependency["kind"].as_str() != Some("dev")
+            {
+                dependents.push(text(&package["name"])?);
+            }
+        }
+    }
+    assert_eq!(dependents, ["patchfleet-appenv"]);
     Ok(())
 }

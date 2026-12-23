@@ -12,13 +12,13 @@ mod support;
 
 use std::sync::{Arc, OnceLock};
 
-use aws_config::SdkConfig;
 use aws_sdk_kms::primitives::Blob;
 use aws_sdk_kms::types::{KeySpec, KeyUsageType, MessageType, SigningAlgorithmSpec};
 use aws_sdk_s3::primitives::ByteStream;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use p256::pkcs8::DecodePublicKey;
+use patchfleet_appenv::aws::SdkConfig;
 use support::{s3_client, schedule_key_deletion, with_prefix};
 use uuid::Uuid;
 

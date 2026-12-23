@@ -8,7 +8,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-aws-config.workspace = true
 aws-sdk-kms.workspace = true
 aws-sdk-s3.workspace = true
 aws-sdk-secretsmanager.workspace = true

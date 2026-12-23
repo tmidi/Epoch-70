@@ -1912,7 +1912,6 @@ name = "patchfleet-api"
 version = "0.1.0"
 dependencies = [
  "argon2",
- "aws-config",
  "aws-sdk-secretsmanager",
  "axum",
  "hmac",
@@ -1965,7 +1964,6 @@ dependencies = [
 name = "patchfleet-devtool"
 version = "0.1.0"
 dependencies = [
- "aws-config",
  "aws-sdk-kms",
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",

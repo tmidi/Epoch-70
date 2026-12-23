@@ -11,9 +11,9 @@ mod support;
 
 use std::future::Future;
 
-use aws_config::SdkConfig;
 use aws_sdk_kms::types::{KeySpec, KeyUsageType};
 use aws_sdk_sqs::types::QueueAttributeName;
+use patchfleet_appenv::aws::SdkConfig;
 use patchfleet_devtool::{Outcome, SeedReport, seed};
 use serde_json::{Value, json};
 use support::{s3_client, schedule_key_deletion};

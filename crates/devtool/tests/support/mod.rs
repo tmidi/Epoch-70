@@ -5,7 +5,7 @@
 
 use std::future::Future;
 
-use aws_config::SdkConfig;
+use patchfleet_appenv::aws::SdkConfig;
 use rand::TryRng;
 use rand::rngs::SysRng;
 

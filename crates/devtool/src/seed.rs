@@ -5,10 +5,10 @@
 
 use std::fmt::{self, Write as _};
 
-use aws_config::SdkConfig;
 use aws_sdk_kms::types::{KeySpec, KeyUsageType};
 use aws_sdk_sqs::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_sqs::types::QueueAttributeName;
+use patchfleet_appenv::aws::SdkConfig;
 use rand::TryRng;
 use rand::rngs::SysRng;
 use serde_json::{Value, json};
