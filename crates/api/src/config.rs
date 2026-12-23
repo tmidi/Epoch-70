@@ -2,6 +2,7 @@
 //! key, so each is safe to print.
 
 use std::env;
+use std::time::Duration;
 
 use aws_sdk_secretsmanager::error::{ProvideErrorMetadata, SdkError};
 use patchfleet_api::AppState;
@@ -12,6 +13,10 @@ use patchfleet_db::{Db, DbError};
 /// Never `DATABASE_URL`: that is the owner's.
 const DATABASE_URL: &str = "APP_DATABASE_URL";
 const SECRET_ID: &str = "SESSION_KEY_SECRET_ID";
+
+/// For everything in [`load`] together. Neither the database nor the secret request
+/// has a limit of its own.
+const LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -27,10 +32,36 @@ pub enum StartError {
     Malformed(String),
     #[error(transparent)]
     Database(#[from] DbError),
+    #[error(
+        "cannot start: the database or Secrets Manager did not answer within {} seconds: \
+         run `just up`",
+        .0.as_secs()
+    )]
+    TooSlow(Duration),
 }
 
 /// Reads the settings, fetches the session key and connects to the database.
 pub async fn load(checked: &CheckedEnv) -> Result<AppState, StartError> {
+    let limit = limit();
+    tokio::time::timeout(limit, load_unlimited(checked))
+        .await
+        .map_err(|_| StartError::TooSlow(limit))?
+}
+
+/// Debug builds take a shorter limit from `API_START_LIMIT_SECONDS`, for the test of
+/// it. Release builds do not read the variable.
+fn limit() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = env::var("API_START_LIMIT_SECONDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return LIMIT.min(Duration::from_secs(seconds));
+    }
+    LIMIT
+}
+
+async fn load_unlimited(checked: &CheckedEnv) -> Result<AppState, StartError> {
     let database_url = variable(DATABASE_URL)?;
     let secret_id = variable(SECRET_ID)?;
     let session_key = session_key(checked, secret_id).await?;

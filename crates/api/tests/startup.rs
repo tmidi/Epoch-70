@@ -4,6 +4,7 @@
 // `allow-unwrap-in-tests` does not reach helper functions.
 #![allow(clippy::unwrap_used)]
 
+use std::net::TcpListener;
 use std::process::{Command, Output};
 
 use patchfleet_db::testing::TestDatabase;
@@ -116,4 +117,26 @@ fn a_database_url_that_does_not_work_is_one_line_without_it() {
         assert!(stderr.contains("APP_DATABASE_URL"), "{stderr}");
         assert!(!stderr.contains("hunter2"), "{stderr}");
     }
+}
+
+#[test]
+fn a_database_that_never_answers_ends_the_start() {
+    // The kernel accepts the connection, and nobody ever answers on it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let url = format!("postgres://patchfleet_app:hunter2@{address}/patchfleet");
+
+    let stderr = refusal(run(&[
+        ("APP_DATABASE_URL", &url),
+        ("SESSION_KEY_SECRET_ID", SECRET_ID),
+        ("API_START_LIMIT_SECONDS", "3"),
+    ]));
+
+    assert!(stderr.contains("within 3 seconds"), "{stderr}");
+    for private in ["hunter2", SECRET_ID, &address.to_string()] {
+        assert!(!stderr.contains(private), "{stderr}");
+    }
+    // It was the database that it waited for, not the emulator before it.
+    listener.set_nonblocking(true).unwrap();
+    listener.accept().unwrap();
 }
