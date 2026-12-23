@@ -78,12 +78,13 @@ deny:
 # Run the tests that need no local services.
 # A crate that gains tests needing local services must be added to the first two lines.
 test-unit:
-    cargo test --locked --workspace --exclude patchfleet-db --exclude patchfleet-devtool
-    cargo test --locked -p patchfleet-db -p patchfleet-devtool --lib --bins
-    cargo test --locked -p patchfleet-devtool --test refuses_non_loopback --test dependency_rules
+    cargo test --locked --workspace --exclude patchfleet-api --exclude patchfleet-db --exclude patchfleet-devtool
+    cargo test --locked -p patchfleet-api -p patchfleet-db -p patchfleet-devtool --lib --bins
+    cargo test --locked -p patchfleet-api -p patchfleet-devtool --test api_bind --test refuses_non_loopback --test dependency_rules
 
 # `just up` must have given the role patchfleet_app its password.
-# Run the database tests against the local Postgres.
+# The API's start-up tests read the session key from the emulator.
+# Run the database and API tests against the local stack.
 test-db:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -91,8 +92,10 @@ test-db:
     set -a
     . dev/local.env
     set +a
+    . dev/emulator.env
+    dev/preflight.sh emulator
     dev/preflight.sh postgres
-    cargo test --locked -p patchfleet-db
+    cargo test --locked -p patchfleet-db -p patchfleet-api
 
 # Run the devtool tests against the local emulator and Postgres.
 test-emulator:

@@ -1,0 +1,99 @@
+//! Every route of the API, and what they share.
+
+mod audit_log;
+mod enrollment_tokens;
+mod session;
+
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, FromRequest, MatchedPath, Request};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{delete, get, post};
+use axum::{RequestExt, Router};
+use serde::de::DeserializeOwned;
+
+use crate::{ApiError, AppState};
+
+/// The largest body of a request under `/api/v1`.
+const MAX_BODY_BYTES: usize = 4 * 1024;
+
+/// Every route of the API. Serve it with
+/// `into_make_service_with_connect_info::<SocketAddr>()`: the login limits need
+/// the client's address.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .nest("/api/v1", user_routes())
+        .fallback(|| async { ApiError::NotFound })
+        .method_not_allowed_fallback(|| async { ApiError::MethodNotAllowed })
+        .layer(middleware::from_fn(log_request))
+        .with_state(state)
+}
+
+/// What the dashboard uses. Every handler but the login takes a
+/// [`CurrentSession`](crate::CurrentSession).
+fn user_routes() -> Router<AppState> {
+    Router::new()
+        .route("/session", post(session::log_in).delete(session::log_out))
+        .route(
+            "/enrollment-tokens",
+            get(enrollment_tokens::list).post(enrollment_tokens::create),
+        )
+        .route("/enrollment-tokens/{id}", delete(enrollment_tokens::revoke))
+        .route("/audit-log", get(audit_log::list))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+/// Logs the matched route, never the path: a path, a header or a body can hold a
+/// secret.
+async fn log_request(request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    tracing::info!(
+        %method,
+        route = route.as_ref().map_or("none", MatchedPath::as_str),
+        status = response.status().as_u16(),
+        duration_ms = started.elapsed().as_millis(),
+        "request"
+    );
+    response
+}
+
+/// A body that must be sent as `application/json`, which a form on another site
+/// cannot do.
+struct JsonBody<T>(T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for JsonBody<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, _: &S) -> Result<Self, Self::Rejection> {
+        if !is_json(request.headers()) {
+            return Err(ApiError::UnsupportedMediaType);
+        }
+        let body: Bytes = request.extract().await.map_err(|rejection| {
+            let rejection: axum::extract::rejection::BytesRejection = rejection;
+            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                ApiError::PayloadTooLarge
+            } else {
+                ApiError::InvalidRequest("The body could not be read.")
+            }
+        })?;
+        // The parser's message is dropped: it can quote a password.
+        serde_json::from_slice(&body)
+            .map(JsonBody)
+            .map_err(|_| ApiError::InvalidRequest("The body is not the JSON this route takes."))
+    }
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+}

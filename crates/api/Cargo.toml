@@ -8,11 +8,28 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum.workspace = true
+argon2.workspace = true
+aws-config.workspace = true
+aws-sdk-secretsmanager.workspace = true
+axum = { workspace = true, features = ["json", "matched-path", "query"] }
+hmac.workspace = true
 patchfleet-appenv.workspace = true
+patchfleet-db.workspace = true
+patchfleet-protocol.workspace = true
+rand.workspace = true
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time = { workspace = true, features = ["formatting", "serde", "std"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid = { workspace = true, features = ["serde", "std"] }
 
 [dev-dependencies]
+patchfleet-db = { workspace = true, features = ["testing"] }
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true, features = ["sync"] }
 tower.workspace = true
+uuid = { workspace = true, features = ["v4", "v7"] }

@@ -15,6 +15,7 @@ patchfleet-db = { path = "crates/db" }
 patchfleet-protocol = { path = "crates/protocol" }
 
 # Third-party crates.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-credential-types = { version = "1.4.0", default-features = false }
@@ -28,6 +29,7 @@ aws-sdk-sts = { version = "1.134.0", default-features = false }
 aws-types = { version = "1.8.0", default-features = false }
 # Strict base64url: the default engines refuse padding and stray bits.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+hmac = { version = "0.13.0", default-features = false }
 # `ecdsa` verifies, `pkcs8` parses the public key that KMS returns.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 rand = { version = "0.10.5", default-features = false, features = ["sys_rng"] }
@@ -43,6 +45,14 @@ tracing = { version = "0.1.45", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 url = "2.5.9"
 uuid = { version = "1.29.3", default-features = false }
+
+# Password hashing is slow on purpose; without optimization, a login would take
+# most of a second in a debug build and the tests minutes.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
