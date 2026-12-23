@@ -97,3 +97,32 @@ fn protocol_has_no_server_dependencies() -> TestResult {
     );
     Ok(())
 }
+
+/// The agent runs on customers' machines: nothing of the server is in it.
+#[test]
+fn the_agent_has_no_server_dependencies() -> TestResult {
+    let dependencies = dependencies_of("patchfleet-agent")?;
+    assert!(dependencies.contains("reqwest") && dependencies.contains("rustls"));
+    // The TLS provider: cryptography, not a client of AWS.
+    let provider = ["aws-lc-rs", "aws-lc-sys"];
+    let forbidden: Vec<_> = dependencies
+        .iter()
+        .filter(|name| {
+            [
+                "sqlx",
+                "axum",
+                "patchfleet-db",
+                "patchfleet-api",
+                "patchfleet-appenv",
+                "patchfleet-signer",
+            ]
+            .contains(&name.as_str())
+                || (name.starts_with("aws-") && !provider.contains(&name.as_str()))
+        })
+        .collect();
+    assert!(
+        forbidden.is_empty(),
+        "patchfleet-agent depends on {forbidden:?}"
+    );
+    Ok(())
+}

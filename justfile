@@ -59,6 +59,10 @@ ui-check:
 test:
     dev/test.sh
 
+# Check that a release build of the agent has no option for plain HTTP.
+release-flags:
+    exec dev/release-flags.sh
+
 # Run everything CI runs.
 check:
     dev/check.sh {{ quote(just_executable()) }}
@@ -78,13 +82,14 @@ deny:
 # Run the tests that need no local services.
 # A crate that gains tests needing local services must be added to the first two lines.
 test-unit:
-    cargo test --locked --workspace --exclude patchfleet-api --exclude patchfleet-db --exclude patchfleet-devtool
-    cargo test --locked -p patchfleet-api -p patchfleet-db -p patchfleet-devtool --lib --bins
-    cargo test --locked -p patchfleet-api -p patchfleet-devtool --test api_bind --test refuses_non_loopback --test dependency_rules
+    cargo test --locked --workspace --exclude patchfleet-agent --exclude patchfleet-api --exclude patchfleet-db --exclude patchfleet-devtool
+    cargo test --locked -p patchfleet-agent -p patchfleet-api -p patchfleet-db -p patchfleet-devtool --lib --bins
+    cargo test --locked -p patchfleet-agent -p patchfleet-api -p patchfleet-devtool --test transport --test api_bind --test refuses_non_loopback --test dependency_rules
 
 # `just up` must have given the role patchfleet_app its password.
 # The API's start-up tests read the session key from the emulator.
-# Run the database and API tests against the local stack.
+# The agent's enrollment tests start an API in the test process.
+# Run the database, API and agent tests against the local stack.
 test-db:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -95,7 +100,7 @@ test-db:
     . dev/emulator.env
     dev/preflight.sh emulator
     dev/preflight.sh postgres
-    cargo test --locked -p patchfleet-db -p patchfleet-api
+    cargo test --locked -p patchfleet-db -p patchfleet-api -p patchfleet-agent
 
 # Run the devtool tests against the local emulator and Postgres.
 test-emulator:

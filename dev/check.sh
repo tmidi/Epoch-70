@@ -19,6 +19,7 @@ dev/web-deps.sh
 "$just" fmt
 "$just" lint
 "$just" test
+"$just" release-flags
 "$just" deny
 npm --prefix web run lint
 npm --prefix web run typecheck
