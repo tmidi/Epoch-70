@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::time::Instant;
+
 use axum::body::Body;
 use axum::http::{Method, Request, header};
 use patchfleet_db::testing::TestDatabase;
@@ -135,6 +137,37 @@ async fn a_wrong_password_an_unknown_user_and_a_user_without_membership_look_the
     app.try_login(&outsider.email, PASSWORD)
         .await
         .assert_error(429, "rate_limited");
+}
+
+/// The time of an answer must not tell which addresses exist. A ratio and not an
+/// absolute time: how long a password check takes depends on the machine and its
+/// load, which both kinds share here because they alternate. Half is far from the
+/// expected 1, and far from the tenth that is left without the check.
+#[tokio::test]
+async fn an_unknown_address_costs_as_much_as_a_wrong_password() {
+    let app = TestApp::new().await;
+    let tenant = app.tenant_with_users().await;
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    // The login limits stay out of it: 24 attempts from one client, of 30, and 3
+    // for each user, of 5.
+    for user in tenant.users.iter().cycle().take(12) {
+        let nobody = format!("{}@test.example", Uuid::new_v4());
+        for (email, times) in [(&user.email, &mut known), (&nobody, &mut unknown)] {
+            let started = Instant::now();
+            let refused = app.try_login(email, "wrong").await;
+            times.push(started.elapsed());
+            refused.assert_error(401, "invalid_credentials");
+        }
+    }
+
+    let [known, unknown] = [known, unknown].map(|mut times| {
+        times.sort();
+        times[times.len() / 2]
+    });
+    assert!(
+        unknown * 2 >= known,
+        "unknown address: {unknown:?}, wrong password: {known:?}"
+    );
 }
 
 #[tokio::test]
