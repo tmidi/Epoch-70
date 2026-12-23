@@ -58,6 +58,53 @@ impl TestDatabase {
     pub fn app_url(&self) -> &str {
         &self.app_url
     }
+
+    /// The columns, as `table.column` in alphabetical order, of which a value holds
+    /// `text`. Bytes are compared in lower-case hexadecimal. For tests that a
+    /// secret is stored nowhere, or only as a hash.
+    ///
+    /// # Panics
+    ///
+    /// When the database cannot be read, or a policy hides rows from the owner.
+    pub async fn columns_containing(&self, text: &str) -> Vec<String> {
+        match columns_containing(&self.owner_url, text).await {
+            Ok(columns) => columns,
+            Err(error) => panic!("cannot search the test database: {error}"),
+        }
+    }
+}
+
+async fn columns_containing(owner_url: &str, text: &str) -> Result<Vec<String>, sqlx::Error> {
+    let mut owner = PgConnection::connect(owner_url).await?;
+    // Fail where a policy would leave rows out: the search must see all of them.
+    sqlx::query("SET row_security = off")
+        .execute(&mut owner)
+        .await?;
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text, a.attname::text
+         FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')
+           AND a.attnum > 0 AND NOT a.attisdropped
+         ORDER BY c.relname::text COLLATE \"C\", a.attname::text COLLATE \"C\"",
+    )
+    .fetch_all(&mut owner)
+    .await?;
+    let mut found = Vec::new();
+    for (table, column) in columns {
+        let query = format!(
+            "SELECT EXISTS (SELECT FROM public.\"{table}\" \
+             WHERE strpos(\"{column}\"::text, $1) > 0)"
+        );
+        let holds: bool = sqlx::query_scalar(AssertSqlSafe(query))
+            .bind(text)
+            .fetch_one(&mut owner)
+            .await?;
+        if holds {
+            found.push(format!("{table}.{column}"));
+        }
+    }
+    owner.close().await?;
+    Ok(found)
 }
 
 async fn create() -> Result<TestDatabase, Box<dyn Error>> {
