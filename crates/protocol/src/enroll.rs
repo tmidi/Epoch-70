@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 /// The longest hostname DNS allows.
 const MAX_HOSTNAME: usize = 253;
+/// `os-release` sets no limit: the same as for the hostname.
+const MAX_VERSION_ID: usize = MAX_HOSTNAME;
 /// Longer than any token the API issues.
 const MAX_TOKEN: usize = 128;
 const OS_IDS: [&str; 2] = ["ubuntu", "debian"];
@@ -51,6 +53,9 @@ pub enum ValidationError {
     /// Not a supported distribution.
     #[error("os.id must be `ubuntu` or `debian`")]
     OsId,
+    /// Not 1 to 253 characters of `[A-Za-z0-9._-]`.
+    #[error("os.version_id must be 1 to 253 letters, digits, dots, underscores and hyphens")]
+    OsVersionId,
     /// Not a supported architecture.
     #[error("architecture must be `x86_64` or `aarch64`")]
     Architecture,
@@ -70,6 +75,13 @@ impl EnrollRequest {
         }
         if !OS_IDS.contains(&self.os.id.as_str()) {
             return Err(ValidationError::OsId);
+        }
+        // What os-release(5) allows, and capital letters.
+        let version_byte = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+        if !(1..=MAX_VERSION_ID).contains(&self.os.version_id.len())
+            || !self.os.version_id.bytes().all(version_byte)
+        {
+            return Err(ValidationError::OsVersionId);
         }
         if !ARCHITECTURES.contains(&self.architecture.as_str()) {
             return Err(ValidationError::Architecture);
@@ -161,7 +173,7 @@ mod tests {
             token: "t".repeat(128),
             os: OsInfo {
                 id: "debian".to_owned(),
-                version_id: "13".to_owned(),
+                version_id: "13_a-b.c".repeat(253 / 8),
             },
             architecture: "aarch64".to_owned(),
             ..request()
@@ -193,6 +205,16 @@ mod tests {
         let mut os = request();
         os.os.id = "fedora".to_owned();
         assert_eq!(os.validate(), Err(ValidationError::OsId));
+        let too_long = "1".repeat(254);
+        for version_id in ["", &too_long, "24.04 LTS", "24.04\n", "24\0", "Ä", "$(id)"] {
+            let mut os = request();
+            os.os.version_id = version_id.to_owned();
+            assert_eq!(
+                os.validate(),
+                Err(ValidationError::OsVersionId),
+                "{version_id:?}"
+            );
+        }
         let architecture = EnrollRequest {
             architecture: "riscv64".to_owned(),
             ..request()
