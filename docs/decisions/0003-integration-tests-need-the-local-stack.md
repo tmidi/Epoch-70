@@ -13,10 +13,19 @@ migrations and the seed. A test that is skipped silently looks like a pass.
 
 ## Decision
 
-- Some tests in `crates/db` and `crates/devtool` need the local stack: Postgres
-  for `db`, the emulator or Postgres for `devtool`. Without it they fail; they
-  are not skipped.
-- `just test-unit` runs the tests that need no local services.
+- Tests in `crates/db`, `crates/api`, `crates/agent` and `crates/devtool` need
+  the local stack. Without it they fail; they are not skipped. By recipe
+  (updated 2026-12-23, Milestone 2):
+
+  | Recipe | Runs | Needs |
+  |---|---|---|
+  | `just test-unit` | Every test of the crates other than `agent`, `api`, `db` and `devtool`; the unit tests of those four; `agent`'s `transport.rs`, `api`'s `api_bind.rs` and both `refuses_non_loopback.rs`, `devtool`'s `dependency_rules.rs` | No local services |
+  | `just test-db` | All tests of `db`, `api` and `agent` | Postgres, migrated by `just up`; for the API's start-up tests, the emulator too |
+  | `just test-emulator` | All tests of `devtool` | The emulator and Postgres; `compose_layout.rs` also needs Docker Compose |
+
+  `test-db` and `test-emulator` check for both services before they start. The
+  database tests create databases of their own (`pf_test_…`) with the owner's
+  URL, and a later run drops them.
 - `just test` runs preflight checks before any test and fails with a message
   that says to run `just up`. `just check` reaches the same checks at its test
   step, after format and lint.
@@ -34,5 +43,5 @@ loopback-only for now. **TLS must be enabled before any non-loopback database**
 - A plain `cargo test` fails on a machine without the running stack.
 - The tests use the real protocols of the emulator and Postgres, not mocks.
 - They do not test IAM or key policies.
-- A crate that gains tests needing services must be added to the `test-unit`
-  recipe in the `justfile`.
+- A crate that gains tests needing services must be excluded in the `test-unit`
+  recipe in the `justfile`, and added to `test-db` or `test-emulator`.
