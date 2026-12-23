@@ -430,6 +430,13 @@ mod exchange {
         }
     }
 
+    /// `answer` with `spaces` more bytes of white space behind its body.
+    fn padded(answer: String, spaces: usize) -> String {
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        let body = format!("{body}{}", " ".repeat(spaces));
+        super::answer("201 Created", "", &body)
+    }
+
     fn refusal(status: &str, code: &str) -> String {
         let body = format!(r#"{{"error":{{"code":"{code}","message":"SERVER-TEXT"}}}}"#);
         answer(status, "", &body)
@@ -574,7 +581,9 @@ mod exchange {
             enrolled_with(&b64url_encode(&[4; 65])),
             enrolled_with("SERVER-TEXT"),
             answer("201 Created", "", "SERVER-TEXT"),
-            answer("201 Created", "", &"x".repeat(100_000)),
+            // A good answer, but for its size: without the limit on how much
+            // is read, this one would enroll the host.
+            padded(enrolled(), 64 * 1024),
         ] {
             let server = Fake::new("", vec![created]).await;
             let error = failed_enrollment(&server.url).await;
