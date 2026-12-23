@@ -13,9 +13,17 @@ fail() {
 }
 
 command -v cargo >/dev/null 2>&1 || fail "cargo is not installed or not on PATH"
-cargo build --release --locked -p patchfleet-agent
-binary=${CARGO_TARGET_DIR:-target}/release/patchfleet-agent
-[ -x "$binary" ] || fail "$binary was not built"
+# The path of the binary comes from cargo: with another target or target
+# directory set, an older one can lie in target/release. One JSON message a line
+# on standard output; the progress and the diagnostics stay on standard error.
+messages=$(cargo build --release --locked -p patchfleet-agent --message-format=json-render-diagnostics) ||
+    fail "the release build failed"
+# Of the agent's artifacts, only the program has an executable.
+binary=$(printf '%s\n' "$messages" |
+    sed -n '/"reason":"compiler-artifact".*"name":"patchfleet-agent"/s/.*"executable":"\([^"]*\)".*/\1/p' |
+    tail -n 1)
+[ -n "$binary" ] || fail "cargo did not name the binary it built"
+[ -x "$binary" ] || fail "$binary is not there"
 
 # The names of the setting, as a parameter, a command-line option and an
 # environment variable.
@@ -49,4 +57,4 @@ output=$("$binary" enroll --server http://127.0.0.1:1 --state-dir "$directory/st
     fail "the release binary does not refuse an http server URL (exit $status)"
 [ ! -e "$directory/state" ] || fail "the release binary made a state directory for an http server URL"
 
-echo "just release-flags: the release binary has no insecure HTTP option"
+echo "just release-flags: $binary has no insecure HTTP option"
