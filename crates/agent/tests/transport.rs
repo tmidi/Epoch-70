@@ -109,7 +109,7 @@ mod exchange {
         public_key_from_sec1, public_key_to_sec1, verify,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket};
     use uuid::Uuid;
 
     const TOKEN: &str = "pfe_a-token-that-must-not-show";
@@ -328,15 +328,16 @@ mod exchange {
 
     #[tokio::test]
     async fn a_server_that_cannot_be_reached_got_nothing() {
-        // A port that was free a moment ago and has no listener.
-        let address = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Bound and never listening: a connect is refused, and as long as the
+        // socket is held no other test can be given the port.
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
         let server = check_server_url(&format!("http://{address}"), true).unwrap();
         let error = failed_enrollment(&server).await;
         assert!(matches!(error, EnrollError::NotSent(_)), "{error:?}");
         assert!(error.to_string().contains("nothing was sent"), "{error}");
+        drop(socket);
     }
 
     #[tokio::test]
