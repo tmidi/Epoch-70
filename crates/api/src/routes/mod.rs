@@ -3,6 +3,7 @@
 mod agent;
 mod audit_log;
 mod enrollment_tokens;
+mod hosts;
 mod session;
 
 use std::time::Instant;
@@ -24,6 +25,9 @@ const MAX_BODY_BYTES: usize = 4 * 1024;
 
 /// The largest body of an enrollment.
 const MAX_ENROLL_BYTES: usize = 16 * 1024;
+
+/// The largest body of any other request under `/agent/v1`.
+const MAX_AGENT_BYTES: usize = 64 * 1024;
 
 /// Every route of the API. Serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`: the login limits need
@@ -53,16 +57,22 @@ fn user_routes() -> Router<AppState> {
             get(enrollment_tokens::list).post(enrollment_tokens::create),
         )
         .route("/enrollment-tokens/{id}", delete(enrollment_tokens::revoke))
+        .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route("/audit-log", get(audit_log::list))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
 }
 
 /// What the agents use. Not nested: a nested handler sees a path without the
-/// prefix, and the signature covers the whole path.
+/// prefix, and the signature covers the whole path. The handler of a new route takes
+/// a `VerifiedAgent`, see `agent_auth`.
 fn agent_routes() -> Router<AppState> {
-    Router::new()
+    let enrollment = Router::new()
         .route("/agent/v1/enroll", post(agent::enroll))
-        .layer(DefaultBodyLimit::max(MAX_ENROLL_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_ENROLL_BYTES));
+    Router::new()
+        .route("/agent/v1/checkin", post(agent::check_in))
+        .layer(DefaultBodyLimit::max(MAX_AGENT_BYTES))
+        .merge(enrollment)
 }
 
 /// Logs the matched route, never the path: a path, a header or a body can hold a

@@ -5,9 +5,11 @@
 
 mod support;
 
-use axum::http::Method;
+use axum::body::Body;
+use axum::http::{Method, Request};
 use serde_json::{Value, json};
-use support::{AUDIT_LOG, SESSION, Session, TOKENS, TestApp};
+use support::agent::{enroll_body, enrollment, new_key};
+use support::{AUDIT_LOG, HOSTS, SESSION, Session, TOKENS, TestApp, build};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -30,8 +32,19 @@ async fn entry_of(
     session: Option<&Session>,
     body: Option<Value>,
 ) -> (Value, Value) {
+    let csrf = session.map(|session| session.csrf.as_str());
+    let cookie = session.map(|session| session.cookie.as_str());
+    entry_of_request(app, reader, build(method, path, cookie, csrf, body)).await
+}
+
+/// The same for a request that is built already.
+async fn entry_of_request(
+    app: &TestApp,
+    reader: &Session,
+    request: Request<Body>,
+) -> (Value, Value) {
     let before = entries(app, reader).await;
-    let response = app.request(method, path, session, body).await;
+    let response = app.send(request).await;
     assert!(response.status.is_success(), "{response:?}");
     let mut after = entries(app, reader).await;
     assert_eq!(after.len(), before.len() + 1);
@@ -55,7 +68,7 @@ fn assert_entry(entry: &Value, actor: &Value, action: &str, target: &Value, deta
         *entry,
         json!({
             "id": entry["id"],
-            "actor": { "type": "user", "id": actor },
+            "actor": actor,
             "action": action,
             "target": { "type": target_type, "id": target },
             "details": details,
@@ -70,7 +83,7 @@ async fn each_state_changing_route_writes_one_audit_entry_with_the_actor() {
     let tenant = app.tenant_with_users().await;
     let reader = app.login_as(tenant.user(patchfleet_db::Role::Viewer)).await;
     let admin = tenant.admin();
-    let actor = json!(admin.id);
+    let actor = json!({ "type": "user", "id": admin.id });
 
     let body = json!({ "email": admin.email, "password": support::PASSWORD });
     let (entry, _) = entry_of(&app, &reader, Method::POST, SESSION, None, Some(body)).await;
@@ -101,6 +114,27 @@ async fn each_state_changing_route_writes_one_audit_entry_with_the_actor() {
         "enrollment_token.created",
         &created["id"],
         json!({ "max_uses": 2, "expires_at_unix": expires_at.unix_timestamp() }),
+    );
+
+    let key = new_key();
+    let request = enrollment(&key, &enroll_body(&key, created["token"].as_str().unwrap()));
+    let (entry, enrolled) = entry_of_request(&app, &reader, request.build()).await;
+    assert_entry(
+        &entry,
+        &json!({ "type": "enrollment_token", "id": created["id"] }),
+        "host.enrolled",
+        &enrolled["host_id"],
+        json!({ "hostname": "web-01.example.com" }),
+    );
+
+    let path = format!("{HOSTS}/{}/revoke", enrolled["host_id"].as_str().unwrap());
+    let (entry, _) = entry_of(&app, &reader, Method::POST, &path, Some(&session), None).await;
+    assert_entry(
+        &entry,
+        &actor,
+        "host.revoked",
+        &enrolled["host_id"],
+        json!({}),
     );
 
     let path = format!("{TOKENS}/{}", created["id"].as_str().unwrap());

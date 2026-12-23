@@ -31,6 +31,6 @@ uuid = { workspace = true, features = ["serde", "std"] }
 [dev-dependencies]
 patchfleet-db = { workspace = true, features = ["testing"] }
 time = { workspace = true, features = ["parsing"] }
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["io-util", "sync"] }
 tower.workspace = true
 uuid = { workspace = true, features = ["v4", "v7"] }

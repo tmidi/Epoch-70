@@ -6,14 +6,19 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::IntoResponse;
-use patchfleet_db::{EnrollError, NewHost};
+use patchfleet_db::{EnrollError, NewHost, hosts};
 use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
-use patchfleet_protocol::enroll::{EnrollRequest, EnrollResponse, JobSigningKey};
-use patchfleet_protocol::{SUPPORTED_PROTOCOL_VERSIONS, public_key_from_sec1, public_key_to_sec1};
+use patchfleet_protocol::enroll::{
+    CheckinRequest, CheckinResponse, EnrollRequest, EnrollResponse, JobSigningKey,
+};
+use patchfleet_protocol::{
+    PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, public_key_from_sec1, public_key_to_sec1,
+};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
-use crate::{ApiError, AppState, agent_auth};
+use crate::agent_auth::{self, VerifiedAgent};
+use crate::{ApiError, AppState};
 
 /// One answer for everything that is wrong with a body. The parser's message can
 /// quote the token.
@@ -71,6 +76,23 @@ pub(super) async fn enroll(
         server_time: OffsetDateTime::now_utc().unix_timestamp(),
     };
     Ok((StatusCode::CREATED, Json(answer)))
+}
+
+/// Notes that the host was heard from.
+pub(super) async fn check_in(mut agent: VerifiedAgent) -> Result<impl IntoResponse, ApiError> {
+    let checkin: CheckinRequest = serde_json::from_slice(&agent.body).map_err(|_| MALFORMED)?;
+    supported(checkin.protocol_version)?;
+    let host = agent.host_id;
+    if !hosts::touch(agent.tx(), host).await? {
+        // It was there when its signature was checked, and hosts are never deleted.
+        tracing::error!(%host, tenant = %agent.tenant_id, "a check-in found no host to update");
+        return Err(ApiError::Internal);
+    }
+    agent.commit().await?;
+    Ok(Json(CheckinResponse {
+        server_time: OffsetDateTime::now_utc().unix_timestamp(),
+        protocol_version: PROTOCOL_VERSION,
+    }))
 }
 
 fn supported(protocol_version: u32) -> Result<(), ApiError> {

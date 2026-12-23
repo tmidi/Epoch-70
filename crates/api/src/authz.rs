@@ -35,6 +35,12 @@ impl Requirement for ManageEnrollmentTokens {
     const PERMISSION: Permission = Permission::ManageEnrollmentTokens;
 }
 
+pub(crate) struct RevokeHost;
+
+impl Requirement for RevokeHost {
+    const PERMISSION: Permission = Permission::RevokeHost;
+}
+
 /// Adds the question to the `db` crate's [`Role`].
 pub trait RolePermissions {
     fn allows(self, permission: Permission) -> bool;

@@ -8,7 +8,7 @@ mod support;
 use std::sync::Arc;
 
 use axum::http::{HeaderValue, Method, StatusCode};
-use patchfleet_db::{Actor, HostId, HostStatus, TenantId, hosts, tokens};
+use patchfleet_db::{Actor, HostId, HostStatus, TenantId, tokens};
 use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
 use patchfleet_protocol::enroll::{EnrollRequest, EnrollResponse};
 use patchfleet_protocol::{
@@ -74,8 +74,7 @@ async fn a_valid_token_and_proof_enroll_a_host() {
     assert!((now() - answer.server_time).abs() < 60);
 
     let id = HostId(answer.host_id);
-    let mut tx = app.db.begin(tenant.id).await.unwrap();
-    let host = hosts::get(&mut tx, id).await.unwrap().unwrap();
+    let host = app.host(tenant.id, id).await.unwrap();
     assert_eq!(host.hostname, body.hostname);
     assert_eq!(host.os_id, body.os.id);
     assert_eq!(host.os_version, body.os.version_id);
@@ -275,9 +274,7 @@ async fn the_token_of_tenant_a_never_enrolls_into_tenant_b() {
 
     let answer: EnrollResponse = serde_json::from_str(&response.text).unwrap();
     assert_eq!(answer.tenant_id, a.id.0);
-    let mut tx = app.db.begin(b.id).await.unwrap();
-    let id = HostId(answer.host_id);
-    assert!(hosts::get(&mut tx, id).await.unwrap().is_none());
+    assert!(app.host(b.id, HostId(answer.host_id)).await.is_none());
     let entries = app.audit_entries(b.id).await;
     assert!(entries.iter().all(|entry| entry.action != "host.enrolled"));
 }

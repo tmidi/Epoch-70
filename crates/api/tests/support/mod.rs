@@ -16,7 +16,8 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use patchfleet_api::{AppState, password, router};
 use patchfleet_db::testing::TestDatabase;
 use patchfleet_db::{
-    AuditRow, Db, Page, Provisioner, Role, TenantId, TokenId, TokenRow, UserId, audit, tokens,
+    AuditRow, Db, HostId, HostRow, Page, Provisioner, Role, TenantId, TokenId, TokenRow, UserId,
+    audit, hosts, tokens,
 };
 use patchfleet_protocol::encoding::b64url_encode;
 use serde_json::{Value, json};
@@ -36,6 +37,7 @@ pub const ROLES: [Role; 4] = [Role::Viewer, Role::Operator, Role::Approver, Role
 pub const SESSION: &str = "/api/v1/session";
 pub const TOKENS: &str = "/api/v1/enrollment-tokens";
 pub const AUDIT_LOG: &str = "/api/v1/audit-log";
+pub const HOSTS: &str = "/api/v1/hosts";
 
 /// The API on the database that the tests of a process share.
 pub struct TestApp {
@@ -244,6 +246,12 @@ impl TestApp {
             .unwrap();
         tx.commit().await.unwrap();
         (row.id, token)
+    }
+
+    /// The host, read past the API. `None` when `tenant` has no such host.
+    pub async fn host(&self, tenant: TenantId, id: HostId) -> Option<HostRow> {
+        let mut tx = self.db.begin(tenant).await.unwrap();
+        hosts::get(&mut tx, id).await.unwrap()
     }
 
     /// A new host of `tenant`.

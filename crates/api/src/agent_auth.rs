@@ -1,18 +1,113 @@
 //! Authenticates what agents send, by its signature.
 
 use std::fmt::Display;
+use std::time::Duration;
 
+use axum::RequestExt;
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{FromRequest, Request};
 use axum::http::{HeaderMap, Method, Uri};
 use p256::ecdsa::VerifyingKey;
-use patchfleet_db::HostId;
+use patchfleet_db::{HostId, HostStatus, NonceOutcome, TenantId, TenantTx, hosts};
 use patchfleet_protocol::encoding::b64url_decode;
 use patchfleet_protocol::{
-    Context, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES, SignedParts,
-    VerifyError, timestamp_in_window, verify,
+    Context, HEADER_HOST, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, MAX_CLOCK_SKEW_SECONDS,
+    NONCE_BYTES, SignedParts, VerifyError, public_key_from_sec1, timestamp_in_window, verify,
 };
 use time::OffsetDateTime;
 
-use crate::ApiError;
+use crate::{ApiError, AppState};
+
+/// How long a used nonce is remembered. A request passes from 5 minutes before its
+/// timestamp to 5 minutes after it: a nonce forgotten earlier could be used again.
+const NONCE_KEEP: Duration = Duration::from_mins(10);
+const _: () = assert!(NONCE_KEEP.as_secs() >= 2 * MAX_CLOCK_SKEW_SECONDS.unsigned_abs());
+
+const MALFORMED: &str = "a header is missing, repeated or malformed";
+const LATE: &str = "the timestamp is more than 5 minutes off";
+
+/// The host that signed the request. As the last argument of a handler it refuses
+/// every request that is not authentic. Every route under `/agent/v1` but the
+/// enrollment takes it, and must not be nested: see `routes`.
+///
+/// The nonce is recorded in a transaction that is still open. The handler makes its
+/// changes in it and must call [`commit`](Self::commit) before it answers with
+/// success, also when it changes nothing: only then is the nonce used up. Without
+/// it, nothing has happened and the same request can be sent again.
+///
+/// Without `Debug`: the body must not reach a log.
+pub(crate) struct VerifiedAgent {
+    pub host_id: HostId,
+    pub tenant_id: TenantId,
+    /// Exactly the bytes that were signed.
+    pub body: Bytes,
+    tx: TenantTx,
+}
+
+impl VerifiedAgent {
+    /// The transaction of this request, within the host's tenant.
+    pub fn tx(&mut self) -> &mut TenantTx {
+        &mut self.tx
+    }
+
+    /// Keeps the changes and the nonce: both or neither.
+    pub async fn commit(self) -> Result<(), ApiError> {
+        Ok(self.tx.commit().await?)
+    }
+}
+
+impl FromRequest<AppState> for VerifiedAgent {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &AppState) -> Result<Self, Self::Rejection> {
+        let host = host_id(request.headers());
+        let (Some(host_id), Some(proof)) = (host, Proof::from_headers(request.headers())) else {
+            return Err(refused(host, MALFORMED));
+        };
+        if !in_window(proof.timestamp, OffsetDateTime::now_utc()) {
+            return Err(refused(host, LATE));
+        }
+        let (method, uri) = (request.method().clone(), request.uri().clone());
+        // Before the lookup, so that 413 does not tell which hosts exist.
+        let body: Result<Bytes, BytesRejection> = request.extract().await;
+        let body = body?;
+
+        let stored = state
+            .db
+            .host_lookup(host_id)
+            .await?
+            .ok_or_else(|| refused(host, "the host is unknown or its tenant is not active"))?;
+        if stored.status != HostStatus::Active {
+            return Err(refused(host, "the host is revoked"));
+        }
+        let key = public_key_from_sec1(&stored.public_key).map_err(|error| refused(host, error))?;
+        proof
+            .verify(&key, Context::Request, &method, &uri, host, &body)
+            .map_err(|error| refused(host, error))?;
+
+        // Last: whoever cannot sign cannot use up a nonce.
+        let mut tx = state.db.begin(stored.tenant_id).await?;
+        match hosts::record_nonce(&mut tx, host_id, &proof.nonce, NONCE_KEEP).await? {
+            NonceOutcome::Fresh => Ok(VerifiedAgent {
+                host_id,
+                tenant_id: stored.tenant_id,
+                body,
+                tx,
+            }),
+            NonceOutcome::Replayed => Err(refused(host, "the nonce was used before")),
+        }
+    }
+}
+
+/// `None` when the header is missing, repeated or not a lower-case UUID with
+/// hyphens.
+fn host_id(headers: &HeaderMap) -> Option<HostId> {
+    let text = single(headers, HEADER_HOST)?;
+    text.parse()
+        .ok()
+        .filter(|id: &HostId| id.to_string() == text)
+}
 
 /// The headers that every signed request has.
 struct Proof {
@@ -104,9 +199,6 @@ pub(crate) fn verify_enrollment(
         .verify(key, Context::Enroll, method, uri, None, body)
         .map_err(|error| refused(None, error))
 }
-
-const MALFORMED: &str = "a header is missing, repeated or malformed";
-const LATE: &str = "the timestamp is more than 5 minutes off";
 
 #[cfg(test)]
 mod tests {

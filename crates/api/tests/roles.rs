@@ -7,15 +7,15 @@ mod support;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
-use patchfleet_db::{Role, TokenId};
+use patchfleet_db::{HostId, HostStatus, Role, TokenId};
 use serde_json::{Value, json};
-use support::{AUDIT_LOG, ROLES, SESSION, Session, TOKENS, TestApp};
+use support::{AUDIT_LOG, HOSTS, ROLES, SESSION, Session, TOKENS, TestApp};
 
 type Route = (Method, String, Option<Value>, u16, &'static [Role]);
 
 /// Every route behind a session: what to send, the status when it is allowed and
 /// who is allowed. The logout is last, because it ends the session.
-fn protected_routes(token: TokenId) -> [Route; 5] {
+fn protected_routes(token: TokenId, host: HostId) -> [Route; 6] {
     let admin: &[Role] = &[Role::Admin];
     [
         (Method::GET, AUDIT_LOG.to_owned(), None, 200, &ROLES),
@@ -24,6 +24,13 @@ fn protected_routes(token: TokenId) -> [Route; 5] {
         (
             Method::DELETE,
             format!("{TOKENS}/{token}"),
+            None,
+            204,
+            admin,
+        ),
+        (
+            Method::POST,
+            format!("{HOSTS}/{host}/revoke"),
             None,
             204,
             admin,
@@ -47,8 +54,9 @@ async fn each_role_can_do_what_the_table_says() {
     let admin = app.login_as(tenant.admin()).await;
     for role in ROLES {
         let token = token_of(&app, &admin).await;
+        let host = app.enrolled_agent(&tenant).await.host_id;
         let session = app.login_as(tenant.user(role)).await;
-        for (method, path, body, status, allowed) in protected_routes(token) {
+        for (method, path, body, status, allowed) in protected_routes(token, host) {
             let before = app.audit_entries(tenant.id).await.len();
             let what = format!("{role:?} {method} {path}");
             let response = app.request(method, &path, Some(&session), body).await;
@@ -76,6 +84,7 @@ async fn the_role_is_checked_before_the_request_is_read() {
         ),
         (Method::GET, format!("{TOKENS}?limit=0"), None),
         (Method::DELETE, format!("{TOKENS}/x"), None),
+        (Method::POST, format!("{HOSTS}/x/revoke"), None),
     ] {
         app.request(method, &path, Some(&viewer), body)
             .await
@@ -89,18 +98,50 @@ async fn no_cookie_is_401_on_every_protected_route() {
     let tenant = app.tenant_with_users().await;
     let admin = app.login_as(tenant.admin()).await;
     let token = token_of(&app, &admin).await;
+    let host = app.enrolled_agent(&tenant).await.host_id;
     let unknown = Session {
         cookie: patchfleet_protocol::encoding::b64url_encode(&[7; 32]),
         csrf: admin.csrf.clone(),
     };
     for session in [None, Some(&unknown)] {
-        for (method, path, body, ..) in protected_routes(token) {
+        for (method, path, body, ..) in protected_routes(token, host) {
             app.request(method, &path, session, body)
                 .await
                 .assert_error(401, "unauthenticated");
         }
     }
-    assert_eq!(app.tokens(tenant.id).await[0].revoked_at, None);
+    let tokens = app.tokens(tenant.id).await;
+    assert_eq!(tokens.len(), 2);
+    assert!(tokens.iter().all(|token| token.revoked_at.is_none()));
+    let host = app.host(tenant.id, host).await.unwrap();
+    assert_eq!(host.status, HostStatus::Active);
+}
+
+/// A request that is wrong in itself, for every route behind a session.
+#[tokio::test]
+async fn the_session_is_checked_before_the_request_is_read() {
+    let app = TestApp::new().await;
+    let malformed = [
+        (Method::GET, format!("{AUDIT_LOG}?limit=0"), None),
+        (Method::GET, format!("{AUDIT_LOG}?cursor=%ff"), None),
+        (Method::GET, format!("{TOKENS}?limit=0"), None),
+        (Method::GET, format!("{TOKENS}?cursor=%ff"), None),
+        (
+            Method::POST,
+            format!("{TOKENS}?limit=0"),
+            Some(json!({ "max_uses": 0 })),
+        ),
+        (Method::DELETE, format!("{TOKENS}/x"), None),
+        (Method::DELETE, format!("{TOKENS}/%ff"), None),
+        (Method::POST, format!("{HOSTS}/x/revoke"), None),
+        (Method::POST, format!("{HOSTS}/%ff/revoke"), None),
+        (Method::DELETE, format!("{SESSION}?limit=%ff"), None),
+    ];
+    for (method, path, body) in malformed {
+        app.request(method, &path, None, body)
+            .await
+            .assert_error(401, "unauthenticated");
+    }
 }
 
 #[tokio::test]
