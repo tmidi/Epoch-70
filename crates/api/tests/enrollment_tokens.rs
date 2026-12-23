@@ -195,6 +195,7 @@ async fn one_tenant_cannot_list_or_revoke_anothers_token() {
         .assert_error(404, "not_found");
 
     let tokens = app.tokens(tenant.id).await;
+    assert_eq!(tokens.len(), 2);
     assert!(tokens.iter().all(|token| token.revoked_at.is_none()));
     assert_eq!(app.audit_entries(tenant.id).await.len(), entries);
 }
