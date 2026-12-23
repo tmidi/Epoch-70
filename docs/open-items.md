@@ -1,6 +1,6 @@
 # Open items
 
-Last updated: 2026-12-23, branch `milestone-2-tenants-identity`.
+Last updated: 2026-12-23, branch `main`.
 
 This file tracks what was not run, what waits on the owner, what was left
 unfixed, and the current state. Update it whenever an item opens or closes, and
@@ -13,7 +13,7 @@ move closed items to [Closed](#closed) with the date and the evidence.
 | Milestone | Status |
 |---|---|
 | 1: environment | Built and merged into `main` on 2026-12-22 at the owner's request. All five criteria passed in the final acceptance check on a clean clone of `b74705d`. |
-| 2: tenants and identity | Built on branch `milestone-2-tenants-identity`, not merged. All five criteria passed in the acceptance check on a clean clone of `1552244` (2026-12-23). Waiting for the owner's review. |
+| 2: tenants and identity | Built and merged into `main` on 2026-12-23 at the owner's request. All five criteria passed in the acceptance check on a clean clone of `1552244`. |
 | 3 to 8 | Not started. |
 
 ### Milestone 2 criteria
@@ -115,8 +115,10 @@ again on a clean clone (see N10).
 
 - Branch `main` holds Milestone 1: `milestone-1-environment` was merged into it
   by fast-forward on 2026-12-22 at the owner's request, and then deleted.
-- Branch `milestone-2-tenants-identity` holds Milestone 2: 41 commits on top of
-  `main` up to `1552244`, then the commit that updates this file. Not merged.
+- `milestone-2-tenants-identity` was merged into `main` by fast-forward on
+  2026-12-23 at the owner's request, and then deleted. `just check` on `main`
+  at `1d799e2` then exit 0 (395 Rust tests passed, 2 ignored, 1 web test,
+  `dev-check: ok`).
 - No remote. Nothing is pushed.
 - The build records (rulings, reviews, check output) are in
   `.superpowers/sdd/2026-12-22-milestone-1-environment/progress.md`,
@@ -210,7 +212,7 @@ and seeded; the others only while their recipe runs.
 |---|---|---|
 | D1 | (closed 2026-12-22, see Closed) | |
 | D2 | (closed 2026-12-23, see Closed) | |
-| D2a | Accept Milestone 2, and merge its branch or keep it | Milestone 3 starts with a plan. It needs virtual machines for the agent; say where those may run. |
+| D2a | Start Milestone 3 | It starts with a plan. It needs virtual machines for the agent; say where those may run. The merge of Milestone 2 is closed (see Closed). |
 | D2b | What "implement the plan end to end" covered | Read as Milestone 2 only (ruling M0), because the spec says to stop for review after each milestone. If it meant all remaining milestones, say so. |
 | D5 | Spec gaps found while writing the threat model | (a) A compromised API server could forge approvals. (b) It could enrol an attacker's host key (rule 4). (c) Key rotation (rule 15) does not recover from a stolen signing key. (d) Proposal: add a bucket-policy check to Milestone 8. See [the threat model](threat-model.md). |
 | D6 | `DATABASE_URL` is not covered by the start-up guard, and `sqlx` is built without TLS | Fine while the database is reachable on loopback only, which decision 0005 keeps. No service container has a `DATABASE_URL` yet; from a container the host will be `postgres`, over the Compose network. Must change before Milestone 8. |
@@ -233,7 +235,7 @@ and seeded; the others only while their recipe runs.
 | D23 | Failed and rate-limited logins and refused agent requests are not in the audit log | Rule 18 covers state changes. A failed login for an unknown address has no tenant to record it under. They are in the service log. |
 | D24 | No limit on password checks running at once | Each Argon2id check takes about 19 MiB. The limit of 30 attempts per client address bounds one source, not many. A limit needs a small addition the plan does not name. Related: no time limit on slow request bodies, and F13. |
 | D25 | Row-level security does not contain an SQL injection in the API | The services' role can set the tenant to any value, as the spec's design requires. Since migration 0004 it cannot undo a revocation, delete fresh nonces or choose ids and times. It can still read every tenant, write an audit entry with a false actor, and insert a session row that reads as a member. Changing data through such a session needs a CSRF token bound to that user and tenant, made with a key that is not in the database. No injection is known. See the [threat model](threat-model.md). |
-| D26 | Migration 0004 and the CSRF token's binding go beyond the plan | Both were added after the final review (rulings M21 and M22). 0004 is one file and one commit (`ef3b26d`) and can be dropped before merging. |
+| D26 | Migration 0004 and the CSRF token's binding go beyond the plan | Both were added after the final review (rulings M21 and M22) and are merged. 0004 is applied to the local database; undoing it now needs a new migration. |
 | D27 | `rcgen`, a library the plan does not name, is used by the agent's tests only | It makes a throwaway TLS certificate so that no test key is committed (ruling M16). |
 
 ### Rulings made on the owner's behalf
@@ -285,7 +287,7 @@ Rulings of Milestone 2 (M ids):
 | M16 | `rcgen` is allowed as a test-only dependency of the agent (D27) | One more library in the lock file |
 | M19 | The acceptance check ran once, on the final commit after the final review's fixes | None |
 | M21 | The CSRF token is bound to the user and the tenant, which changes the plan's decision P5 (D26) | Local sessions from before the change must log in again |
-| M22 | Migration 0004 was added in the final fix wave (D25, D26) | A larger fix wave; the owner can drop the commit |
+| M22 | Migration 0004 was added in the final fix wave (D25, D26) | A larger fix wave; undoing it after the merge needs a new migration |
 | M23 | F18 was closed in the fix wave. F13 moved to Milestone 3 | A hanging connection is cut by Compose's stop timeout |
 | M24 | This file is updated by the controller, not by a subagent | None |
 | M25 | The one fixer finished the wave after its stop on `aws-config`, and also made the audit log tolerate an unreadable entry | Two more commits in the reviewed range |
@@ -425,3 +427,4 @@ next agent route or a host list.
 | 2026-12-23 | Final review: the services' role could undo a revocation, delete fresh nonces, and choose ids and times; no upper bounds on expiry and `max_uses` | Migration 0004 (`ef3b26d`), with a test for each forbidden action in `crates/db/tests/app_role_limits.rs` and the exact grants and policies in `catalog.rs`. What remains: D25, F39. |
 | 2026-12-23 | D20 (in part): which address the API sees | Measured from the development machine; see D20 and N16. |
 | 2026-12-23 | A test in the agent failed once in `just check` on `dfde42d` | A freed port was reused by another test's server. Fixed in `56d82a9`; the file then passed 20 runs in a row, and every later `just check`. |
+| 2026-12-23 | D2a (the merge): keep the Milestone 2 branch, or merge it into `main` | Owner: "Merge to main". Fast-forward of `main` from `d0914c7` to `1d799e2`; `just check` on `main` then exit 0 in 190 s (395 Rust tests passed, 2 ignored, 1 web test, `dev-check: ok`). Not pushed: there is no remote. |
