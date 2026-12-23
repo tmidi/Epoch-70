@@ -563,12 +563,22 @@ async fn an_oversized_body_is_refused() {
     app.send(request.build()).await.assert_status(200);
 }
 
-/// Sends the head of a request and `sent` bytes of a body that never ends, and
-/// returns the first line of the answer.
-async fn answer_to_endless_body(server: SocketAddr, request: &AgentRequest, sent: usize) -> String {
+/// The API on a socket of its own, until the test ends.
+async fn serve(app: &TestApp) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router(AppState::new(app.db.clone(), SESSION_KEY))
+        .into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    address
+}
+
+/// Sends the head of `request`, with `length` as the header that says how long the
+/// body is.
+async fn send_head(server: SocketAddr, request: &AgentRequest, length: &str) -> TcpStream {
     let mut stream = TcpStream::connect(server).await.unwrap();
     let mut head = format!(
-        "POST {} HTTP/1.1\r\nhost: test\r\ntransfer-encoding: chunked\r\n",
+        "POST {} HTTP/1.1\r\nhost: test\r\n{length}\r\n",
         request.path
     );
     for (name, value) in &request.headers {
@@ -576,10 +586,11 @@ async fn answer_to_endless_body(server: SocketAddr, request: &AgentRequest, sent
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
-    let chunk = [b"400\r\n", [b' '; 1024].as_slice(), b"\r\n"].concat();
-    for _ in 0..sent / 1024 {
-        stream.write_all(&chunk).await.unwrap();
-    }
+    stream
+}
+
+/// The first line of the answer.
+async fn status_line(mut stream: TcpStream) -> String {
     let mut answer = [0; 256];
     let length = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut answer))
         .await
@@ -593,18 +604,35 @@ async fn answer_to_endless_body(server: SocketAddr, request: &AgentRequest, sent
 async fn a_body_over_the_limit_is_refused_before_it_has_ended() {
     let app = TestApp::new().await;
     let (_, agent) = new_agent(&app).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server = listener.local_addr().unwrap();
-    let service = router(AppState::new(app.db.clone(), SESSION_KEY))
-        .into_make_service_with_connect_info::<SocketAddr>();
-    let serving = tokio::spawn(async move { axum::serve(listener, service).await });
-
+    let server = serve(&app).await;
+    let chunk = [b"400\r\n", [b' '; 1024].as_slice(), b"\r\n"].concat();
     for (path, limit) in [(ENROLL, 16 * 1024), (CHECKIN, 64 * 1024)] {
         let request = agent.signed("POST", path, b"");
-        assert_eq!(
-            answer_to_endless_body(server, &request, limit + 1024).await,
-            "HTTP/1.1 413 Payload Too Large"
-        );
+        let mut stream = send_head(server, &request, "transfer-encoding: chunked").await;
+        // One chunk too many, and no end.
+        for _ in 0..=limit / 1024 {
+            stream.write_all(&chunk).await.unwrap();
+        }
+        assert_eq!(status_line(stream).await, "HTTP/1.1 413 Payload Too Large");
     }
-    serving.abort();
+}
+
+/// Or a copy of a request could wait with its body until the nonce is forgotten.
+#[tokio::test]
+async fn a_body_that_ends_after_the_window_is_too_late() {
+    let app = TestApp::new().await;
+    let (tenant, agent) = new_agent(&app).await;
+    let server = serve(&app).await;
+    let length = format!("content-length: {}", BODY.len());
+    for (wait, status) in [(0, "HTTP/1.1 200 OK"), (2, "HTTP/1.1 401 Unauthorized")] {
+        let timestamp = start_of_a_second().await - 299;
+        let request = agent.signed_at(timestamp, "POST", CHECKIN, BODY);
+        let seen = last_seen(&app, &tenant, agent.host_id).await;
+        let mut stream = send_head(server, &request, &length).await;
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        stream.write_all(&request.body).await.unwrap();
+        assert_eq!(status_line(stream).await, status);
+        let seen_now = last_seen(&app, &tenant, agent.host_id).await;
+        assert_eq!(seen_now == seen, wait > 0);
+    }
 }

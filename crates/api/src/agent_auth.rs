@@ -88,15 +88,22 @@ impl FromRequest<AppState> for VerifiedAgent {
 
         // Last: whoever cannot sign cannot use up a nonce.
         let mut tx = state.db.begin(stored.tenant_id).await?;
-        match hosts::record_nonce(&mut tx, host_id, &proof.nonce, NONCE_KEEP).await? {
-            NonceOutcome::Fresh => Ok(VerifiedAgent {
-                host_id,
-                tenant_id: stored.tenant_id,
-                body,
-                tx,
-            }),
-            NonceOutcome::Replayed => Err(refused(host, "the nonce was used before")),
+        let nonce = hosts::record_nonce(&mut tx, host_id, &proof.nonce, NONCE_KEEP).await?;
+        if nonce != NonceOutcome::Fresh {
+            return Err(refused(host, "the nonce was used before"));
         }
+        // Again, now that the nonce is recorded: the sender decides how long the body
+        // takes, and a copy that takes long enough finds its nonce forgotten. Inside
+        // the window no nonce is.
+        if !in_window(proof.timestamp, OffsetDateTime::now_utc()) {
+            return Err(refused(host, LATE));
+        }
+        Ok(VerifiedAgent {
+            host_id,
+            tenant_id: stored.tenant_id,
+            body,
+            tx,
+        })
     }
 }
 
