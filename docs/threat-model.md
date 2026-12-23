@@ -128,9 +128,12 @@ that tenant, the role's grants allow:
 
 - reading its memberships, sessions, tokens, hosts, public signing key and audit
   log;
-- **adding a session for any member, with an expiry of their choosing**: through
-  the API it reads what that user can read, for that long, but every unsafe
-  method is refused without the session key, which is not in the database;
+- **adding a session for any member**: through the API it reads what that user can
+  read, for as long as its expiry allows. Unsafe methods need a CSRF token bound
+  to that user and tenant, and making one needs the session key, which is not in
+  the database. Moving the row of one's own session to another member does not
+  carry its token over (`api/tests/csrf.rs`:
+  `a_session_row_moved_to_another_member_cannot_change_anything`);
 - deleting sessions, which logs users out, and adding an enrollment token, with
   which to enroll a rogue host;
 - revoking hosts and tokens, **and undoing a revocation**, since the role may
@@ -148,9 +151,10 @@ tenants or signing keys. Shown by `db/tests/catalog.rs`
 (`definer_functions_are_not_executable_by_public`,
 `a_temporary_table_does_not_deceive_a_definer_function`,
 `the_app_role_cannot_read_users_directly`). The list above follows from these
-grants; no test plays such an attack through. The direct access matters more than
-a forged session, since it includes changes that the session cannot make; what
-the session adds is read access that can outlast the injection. The API refuses to start as a role
+grants; apart from the moved session, no test plays such an attack through. The
+direct access matters more than a forged session, since it includes the changes
+listed above, which the session cannot make through the API; what the session
+adds is read access that can outlast the injection. The API refuses to start as a role
 that row-level security would not bind (`api/tests/startup.rs`:
 `the_api_refuses_the_owner_database_role`).
 

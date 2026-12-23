@@ -104,7 +104,7 @@ pub(super) async fn log_in(
     tx.commit().await?;
 
     let body = LoggedIn {
-        csrf_token: csrf::token(&state.session_key, &hash),
+        csrf_token: csrf::token(&state.session_key, tenant_id, user.user_id, &hash),
         expires_at,
         user: UserBody {
             id: user.user_id,

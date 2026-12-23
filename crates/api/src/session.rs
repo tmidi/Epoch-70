@@ -103,7 +103,13 @@ impl<P: Requirement> FromRequestParts<AppState> for Authorized<P> {
             .await?
             .ok_or(ApiError::Unauthenticated)?;
         if !parts.method.is_safe() {
-            csrf::check(&parts.headers, &state.session_key, &hash)?;
+            csrf::check(
+                &parts.headers,
+                &state.session_key,
+                session.tenant_id,
+                session.user_id,
+                &hash,
+            )?;
         }
         // The role now, not at login.
         if !session.role.allows(P::PERMISSION) {

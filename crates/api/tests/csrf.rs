@@ -6,10 +6,12 @@
 mod support;
 
 use axum::http::Method;
-use patchfleet_db::{HostId, HostStatus, TenantId, TokenId};
-use patchfleet_protocol::encoding::b64url_encode;
+use patchfleet_db::{Actor, HostId, HostStatus, Role, TenantId, TokenId, UserId, sessions};
+use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
 use serde_json::{Value, json};
-use support::{AUDIT_LOG, HOSTS, SESSION, Session, TOKENS, TestApp, build};
+use sha2::{Digest, Sha256};
+use support::{AUDIT_LOG, HOSTS, SESSION, Session, TOKENS, Tenant, TestApp, build};
+use time::{Duration, OffsetDateTime};
 
 /// Every route behind a session that changes something.
 fn unsafe_routes(token: TokenId, host: HostId) -> [(Method, String, Option<Value>); 4] {
@@ -23,6 +25,7 @@ fn unsafe_routes(token: TokenId, host: HostId) -> [(Method, String, Option<Value
 
 /// A tenant's admin with a session, one token and one host.
 struct Admin {
+    id: UserId,
     tenant: TenantId,
     session: Session,
     token: TokenId,
@@ -30,12 +33,17 @@ struct Admin {
 }
 
 async fn admin_with_token_and_host(app: &TestApp) -> Admin {
-    let tenant = app.tenant_with_users().await;
+    admin_of(app, &app.tenant_with_users().await).await
+}
+
+/// The admin of `tenant`, which has no token or host yet.
+async fn admin_of(app: &TestApp, tenant: &Tenant) -> Admin {
     let session = app.login_as(tenant.admin()).await;
     // The host's token is the one: it stays when it is used up.
-    let host = app.enrolled_agent(&tenant).await.host_id;
+    let host = app.enrolled_agent(tenant).await.host_id;
     let token = app.tokens(tenant.id).await[0].id;
     Admin {
+        id: tenant.admin().id,
         tenant: tenant.id,
         session,
         token,
@@ -130,5 +138,50 @@ async fn safe_methods_need_no_token() {
             .await
             .assert_status(200);
         }
+    }
+}
+
+/// Whoever can run SQL as the services' role can do this with a session of their
+/// own: they know its cookie and its CSRF token.
+#[tokio::test]
+async fn a_session_row_moved_to_another_member_cannot_change_anything() {
+    let app = TestApp::new().await;
+    let own = app.tenant_with_users().await;
+    let same_tenant = admin_of(&app, &own).await;
+    let other_tenant = admin_with_token_and_host(&app).await;
+    for target in [same_tenant, other_tenant] {
+        let viewer = app.login_as(own.user(Role::Viewer)).await;
+        app.request(Method::GET, TOKENS, Some(&viewer), None)
+            .await
+            .assert_error(403, "forbidden");
+
+        let hash = Sha256::digest(b64url_decode(&viewer.cookie).unwrap()).into();
+        let row = app.db.session_lookup(&hash).await.unwrap().unwrap();
+        let mut tx = app.db.begin(own.id).await.unwrap();
+        sessions::delete(&mut tx, row.session_id, Actor::User(row.user_id))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let expires_at = OffsetDateTime::now_utc() + Duration::HOUR;
+        let mut tx = app.db.begin(target.tenant).await.unwrap();
+        sessions::create(&mut tx, target.id, &hash, expires_at)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        // The cookie now reads as the admin: a viewer may not list tokens.
+        let listed = app
+            .request(Method::GET, TOKENS, Some(&viewer), None)
+            .await
+            .assert_status(200)
+            .json();
+        assert_eq!(listed["items"][0]["id"], target.token.to_string());
+
+        let csrf = viewer.csrf.clone();
+        let moved = Admin {
+            session: viewer,
+            ..target
+        };
+        assert_all_refused(&app, &moved, Some(&csrf)).await;
     }
 }

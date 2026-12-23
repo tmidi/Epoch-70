@@ -5,7 +5,7 @@ Date: 2026-12-23
 ## Status
 
 Accepted and implemented in Milestone 2. Plan decisions P4 to P6. The login limit
-differs from the plan.
+and the CSRF token's input differ from the plan.
 
 ## Context
 
@@ -20,8 +20,10 @@ protection and login rate limits.
   the membership at each request.
 - **CSRF token.** Every unsafe method behind a session needs `X-CSRF-Token`:
   HMAC-SHA256 under the session key (the secret `patchfleet-local/session-key`)
-  of a context string and the stored session hash, compared in constant time.
-  Login has no token; it takes `application/json` only.
+  of a context string, the tenant ID, the user ID and the stored session hash,
+  compared in constant time. The plan's P5 had no IDs: a session row moved to
+  another member would have kept its token. Login has no token; it takes
+  `application/json` only.
 - **Login limit, counted in Postgres:** 5 per e-mail address and 30 per client
   address (the socket peer; no forwarded header) in a window of 15 minutes, then
   `429` with `Retry-After`. **It limits attempts, not failures**, unlike the
@@ -45,7 +47,7 @@ In `crates/api/tests/`:
   `many_addresses_from_one_client_are_rate_limited` (forwarded headers too),
   `a_success_clears_the_count`, `a_form_encoded_login_is_refused`,
   `an_unknown_address_costs_as_much_as_a_wrong_password`
-- `csrf.rs`: all four tests
+- `csrf.rs`: all five tests
 - `roles.rs`: `each_role_can_do_what_the_table_says`,
   `the_role_is_checked_before_the_request_is_read`
 
