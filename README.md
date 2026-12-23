@@ -1,9 +1,9 @@
 # Epoch70 (PatchFleet)
 
 PatchFleet is a multi-tenant platform that finds vulnerable Ubuntu and Debian
-hosts, patches them with signed jobs, and proves it worked. So far only
-Milestone 1 exists: the local development environment, with services that do
-almost nothing yet.
+hosts, patches them with signed jobs, and proves it worked. So far Milestones 1
+and 2 are built: the local development environment, then tenants and identity
+(see [Identity](#identity)). There is no inventory, job or signing yet.
 
 The plan is in [docs/spec.md](docs/spec.md), the security view in
 [docs/threat-model.md](docs/threat-model.md), and decisions in
@@ -45,9 +45,8 @@ What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
     just dev     # api, worker, signer and web as containers, until Ctrl+C
 
 Every local service runs as a container. `api` answers `GET /healthz` and the
-login, enrollment-token and audit-log routes under `/api/v1`, `worker` and
-`signer` only start and wait, and the dashboard is a page with a heading that
-does not call the API yet.
+[identity routes](#routes), `worker` and `signer` only start and wait, and the
+dashboard is a page with a heading that does not call the API yet.
 
 The first `just dev`, `just check` and `just ui` build container images, which
 takes a few minutes.
@@ -63,56 +62,11 @@ The first `just up` creates `dev/local.env`. It is Git-ignored and holds:
 | `PUBLISH_ADDR` | Where the API and the dashboard are published |
 
 **The default, `PUBLISH_ADDR=0.0.0.0`, lets other devices reach the API and the
-dashboard** (see [Access from the local network](#access-from-the-local-network)).
-A `dev/local.env` without the line means the same. `POSTGRES_PASSWORD` is also
-stored in the database volume. If you delete the file while the volume exists, run
-`just reset`.
-
-## Log in locally
-
-`just up` and `just seed` create the tenant "Local development", its
-job-signing key and one user with the role `admin`. They never change what is
-there: not the key, not the user's password.
-
-The private key is `dev/keys/local-job-signing.pem`, Git-ignored and left out of
-the images. The database holds its public half. If you delete the key file or
-`dev/local.env`, run `just reset`: without it, the seed stops over the missing
-key, and a new password in `dev/local.env` does not open the old user.
-`just reset` keeps the key file and registers it again.
-
-With `just dev` running, this logs in, creates an enrollment token and enrolls an
-agent on this machine. It prints no password or token:
-
-```bash
-(
-    umask 077
-    unset DEV_ADMIN_EMAIL DEV_ADMIN_PASSWORD
-    # Output dropped: bash would show the value of a mistyped line.
-    . ./dev/local.env >/dev/null 2>&1
-    : "${DEV_ADMIN_EMAIL:?run just up}" "${DEV_ADMIN_PASSWORD:?run just up}"
-    set -eu
-    api=http://127.0.0.1:3000
-    dir=$(mktemp -d)
-    trap 'rm -rf "$dir"' EXIT
-    printf '{"email":"%s","password":"%s"}' "$DEV_ADMIN_EMAIL" "$DEV_ADMIN_PASSWORD" |
-        curl -sf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
-            --data-binary @- "$api/api/v1/session"
-    sed -n 's/^set-cookie: \([^;]*\).*/Cookie: \1/p' "$dir/headers" >"$dir/auth"
-    sed -n 's/.*"csrf_token":"\([^"]*\)".*/X-CSRF-Token: \1/p' "$dir/session" >>"$dir/auth"
-    curl -sf -H "@$dir/auth" -H 'Content-Type: application/json' --data '{}' \
-        "$api/api/v1/enrollment-tokens" |
-        sed -n 's/.*"token":"\([^"]*\)".*/\1/p' |
-        cargo run --locked -p patchfleet-agent -- enroll --allow-insecure-http \
-            --server "$api" --state-dir target/dev-agent
-    curl -sf -H "@$dir/auth" "$api/api/v1/audit-log?limit=5"
-    echo
-)
-```
-
-The session cookie is `Secure`: a browser keeps it from `http://localhost` only,
-and `curl` does not send it back over plain HTTP by itself, so the example passes
-it by hand. `target/dev-agent` holds the agent's private key; delete it before
-you enroll again.
+dashboard** (see
+[Access from the local network](#access-from-the-local-network)). A
+`dev/local.env` without the line means the same. `POSTGRES_PASSWORD` is also
+stored in the database volume. If you delete the file while the volume exists,
+run `just reset`.
 
 In a checkout from before 2026-12-22, run `just up` once first: it recreates the
 emulator with its new ports and seeds it again.
@@ -122,10 +76,160 @@ is always `epoch70`: `just reset` in one also deletes the other's database. Ever
 recipe ignores the shell's `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`,
 `COMPOSE_FILE`, `COMPOSE_PATH_SEPARATOR` and `COMPOSE_ENV_FILES`. It also takes
 `PUBLISH_ADDR`, `STACKPORT_PORT`, `POSTGRES_PASSWORD` and `APP_DATABASE_PASSWORD`
-from `dev/local.env` only, not from the shell. No variable can name another settings file, and a
-`dev/.env` file is ignored. A `dev/local.env` that cannot be read to its end (no
-permission, a syntax error, a line that fails, Windows line endings) stops the
-recipe with one line.
+from `dev/local.env` only, not from the shell. No variable can name another
+settings file, and a `dev/.env` file is ignored. A `dev/local.env` that cannot
+be read to its end (no permission, a syntax error, a line that fails, Windows
+line endings) stops the recipe with one line.
+
+## Identity
+
+Tenants with forced row-level security, password login with roles, enrollment
+tokens, agent enrollment, signed agent requests and an audit log. Why they are
+built this way: decisions
+[0006](docs/decisions/0006-tenant-isolation-and-database-roles.md),
+[0007](docs/decisions/0007-sessions-csrf-and-login-limits.md) and
+[0008](docs/decisions/0008-enrollment-and-signed-agent-requests.md). What they do
+not protect against: the [threat model](docs/threat-model.md).
+
+### Routes
+
+| Route | Who | Answers |
+|---|---|---|
+| `GET /healthz` | anyone | `200` `ok` |
+| `POST /api/v1/session` | anyone, with `email`, `password` and, for a user of several tenants, `tenant_id` | `200` with `csrf_token`, `expires_at`, `user`, `tenant`, `role`, and the session cookie |
+| `DELETE /api/v1/session` | any role | `204` |
+| `GET /api/v1/enrollment-tokens` | `admin` | a list |
+| `POST /api/v1/enrollment-tokens` | `admin`, with `max_uses` (1 to 10000, default 1) and `expires_in_seconds` (60 to 604800, default 86400), both optional | `201` with `id`, `token`, `max_uses`, `expires_at`; the token is not shown again |
+| `DELETE /api/v1/enrollment-tokens/{id}` | `admin` | `204` |
+| `POST /api/v1/hosts/{id}/revoke` | `admin` | `204` |
+| `GET /api/v1/audit-log` | any role | a list |
+| `POST /agent/v1/enroll` | a host with a token and its new key | `201` with `host_id`, `tenant_id`, `job_signing_key`, `server_time` |
+| `POST /agent/v1/checkin` | an enrolled host, signed | `200` with `server_time`, `protocol_version` |
+
+The roles are `viewer`, `operator`, `approver` and `admin`; so far only `admin`
+may do more than the others. Behind a session, every `POST`, `PUT`, `PATCH` and
+`DELETE` needs the header `X-CSRF-Token` with the `csrf_token` of the login.
+Bodies are JSON: at most 4 KiB under `/api/v1`, 16 KiB for an enrollment and 64
+KiB for a check-in. There is no route that lists hosts or manages users, and no
+OpenAPI document yet.
+
+### Errors
+
+The routes answer an error with
+
+    {"error":{"code":"forbidden","message":"Your role does not allow this."}}
+
+| Status | `code` |
+|---|---|
+| 400 | `invalid_request`, `tenant_required`, `unsupported_protocol` |
+| 401 | `invalid_credentials`, `unauthenticated`, `enrollment_token_invalid`, `agent_auth_failed` |
+| 403 | `csrf_failed`, `forbidden` |
+| 404, 405 | `not_found` (also for another tenant's IDs), `method_not_allowed` |
+| 409 | `conflict` (the host's key is enrolled already) |
+| 413, 415 | `payload_too_large`, `unsupported_media_type` |
+| 429 | `rate_limited`, with `Retry-After` in seconds |
+| 500 | `internal` |
+
+### Pagination
+
+A list is `{"items":[...],"next_cursor":...}`, newest first. `?limit=` is 1 to
+200, 50 if absent. While `next_cursor` is not `null`, pass it back as
+`?cursor=`; it is opaque.
+
+### Log in locally
+
+`just up` and `just seed` create the tenant "Local development", its
+job-signing key and one user with the role `admin`, whose address and password
+are `DEV_ADMIN_EMAIL` and `DEV_ADMIN_PASSWORD` in `dev/local.env`. They never
+change what is there: not the key, not the user's password.
+
+The private key is `dev/keys/local-job-signing.pem`, Git-ignored and left out of
+the images. The database holds its public half. If you delete the key file or
+`dev/local.env`, run `just reset`: without it, the seed stops over the missing
+key, and a new password in `dev/local.env` does not open the old user.
+`just reset` keeps the key file and registers it again.
+
+With `just dev` running, this logs in, creates an enrollment token, enrolls an
+agent on this machine, reads the audit log, revokes that host and logs out. Run
+it from the root of the checkout, in bash. It needs Rust, and the agent enrolls
+on Ubuntu or Debian only. It prints no password, cookie or token. What it keeps,
+the session and the agent's private key among it, is in one new directory,
+`patchfleet-try.*` under `$TMPDIR` or `/tmp`, which it removes when it ends:
+
+```bash
+(
+    unset DEV_ADMIN_EMAIL DEV_ADMIN_PASSWORD
+    # Output dropped: bash would show the value of a mistyped line.
+    . ./dev/local.env >/dev/null 2>&1
+    : "${DEV_ADMIN_EMAIL:?run just up}" "${DEV_ADMIN_PASSWORD:?run just up}"
+    set -eu
+    api=http://127.0.0.1:3000
+    # Readable by you alone, as mktemp makes it.
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/patchfleet-try.XXXXXX")
+    trap 'rm -rf "$dir"' EXIT
+
+    # Log in. printf is part of bash, so the password is in no argument list.
+    printf '{"email":"%s","password":"%s"}' "$DEV_ADMIN_EMAIL" "$DEV_ADMIN_PASSWORD" |
+        curl -sSf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
+            --data-binary @- "$api/api/v1/session"
+    sed -n 's/^set-cookie: \([^;]*\).*/Cookie: \1/p' "$dir/headers" >"$dir/auth"
+    sed -n 's/.*"csrf_token":"\([^"]*\)".*/X-CSRF-Token: \1/p' "$dir/session" >>"$dir/auth"
+
+    # Create a token for one use and pipe it to the agent.
+    curl -sSf -H "@$dir/auth" -H 'Content-Type: application/json' --data '{}' \
+        "$api/api/v1/enrollment-tokens" |
+        sed -n 's/.*"token":"\([^"]*\)".*/\1/p' |
+        cargo run --locked -p patchfleet-agent -- enroll --allow-insecure-http \
+            --server "$api" --state-dir "$dir/agent"
+
+    curl -sSf -H "@$dir/auth" "$api/api/v1/audit-log?limit=5"
+    echo
+
+    host=$(sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$dir/agent/host.json")
+    curl -sSf -o /dev/null -w 'revoke: %{http_code}\n' -X POST -H "@$dir/auth" \
+        "$api/api/v1/hosts/$host/revoke"
+    curl -sSf -o /dev/null -w 'logout: %{http_code}\n' -X DELETE -H "@$dir/auth" \
+        "$api/api/v1/session"
+)
+```
+
+The session cookie is `__Host-patchfleet_session`, `Secure; HttpOnly;
+SameSite=Strict`, and lasts 12 hours. The local API has no TLS. `curl` 8.5.0
+sends the cookie back from a cookie jar to `127.0.0.1` and `localhost` over plain
+HTTP; the example passes it in a header file, which does not depend on that. A
+browser is expected to keep it only from `localhost` or a loopback address, not
+from the machine's network address; no browser was tried. Five login attempts
+with a wrong password block the address for 15 minutes.
+
+### Enrolling a local agent
+
+    patchfleet-agent enroll --server <url> --state-dir <dir> [--token-file <path>]
+
+The token is read from standard input, or from the file; it is never an
+argument. The server must be an `https` URL. A debug build, which is what
+`cargo run` makes, also takes `--allow-insecure-http`, which the local API
+needs; a release build has no such option (`just release-flags` checks it).
+
+The state directory gets `host_key.pem` (the private key), `host.json` and
+`tenant_signing_key.pem`, readable by its owner only, and a directory that holds
+an enrollment is refused. Keep it outside the checkout, or under `target/`. If
+the agent says that enrollment may or may not have happened, look for
+`host.enrolled` in the audit log and revoke a host that nobody uses. The agent
+has no command to check in yet.
+
+### Identity settings
+
+`just up` writes what is needed to `dev/local.env` ([First run](#first-run)).
+`compose.yaml` gives the `api` container these:
+
+| Setting | Meaning |
+|---|---|
+| `APP_DATABASE_URL` | Connection as `patchfleet_app`. The API refuses a superuser, a role that bypasses row-level security and the tables' owner |
+| `SESSION_KEY_SECRET_ID` | `patchfleet-local/session-key`: the Secrets Manager secret, 64 hexadecimal digits, from which CSRF tokens are derived |
+| `API_BIND` | Where the API listens: `0.0.0.0:3000` in the container, `127.0.0.1:3000` if unset |
+
+The session's lifetime, the login limits and the token limits are fixed in the
+code.
 
 ## Commands
 
@@ -139,7 +243,7 @@ recipe with one line.
 | `just agent-install <vm>` | Milestone 3 |
 | `just test` | All Rust and web tests; needs the stack |
 | `just reset` | Asks first, then deletes the database and emulator state and starts again |
-| `just check` | Format, lint, tests, `cargo deny`, web lint and type check, then `just dev-check`; needs the stack |
+| `just check` | Format, lint, tests, `just release-flags`, `cargo deny`, web lint and type check, then `just dev-check`; needs the stack |
 
 Other recipes:
 
@@ -147,7 +251,8 @@ Other recipes:
 |---|---|
 | `just down` | Stops the stack. The database is kept; the emulator's content is lost |
 | `just test-unit` | Rust tests that need no local services |
-| `just test-db` / `just test-emulator` | `db` and `api` tests / `devtool` tests against the stack |
+| `just test-db` / `just test-emulator` | `db`, `api` and `agent` tests / `devtool` tests against the stack |
+| `just release-flags` | Builds the agent for release and fails if the binary has the plain-HTTP option or accepts an `http` server |
 | `just fmt` / `just lint` / `just deny` | One check each |
 | `just ui-check` | Fails unless StackPort lists the seeded queue and bucket |
 | `just dev-check` | Checks the app containers: the API and dashboard answer, the API refuses an unknown user's login (so it reaches the database), the web container has no database or AWS variables, the API container none of the database owner's, each service refuses a real AWS endpoint. With `just dev` running it checks those containers and leaves them; with none of the four there, it starts its own and removes them; in any other case (some missing or not running) it fails |
@@ -181,11 +286,13 @@ container and seeds it again; what was in the emulator is lost. Until then
 With `just dev` running, another device opens:
 
 - the dashboard at `http://<machine address>:5173`
-- the API at `http://<machine address>:3000` (`/healthz`, and the routes under `/api/v1`, which need a login)
+- the API at `http://<machine address>:3000` (`/healthz`, and the
+  [identity routes](#routes), which need a login, a token or a host's
+  signature)
 
 `just dev` prints both, with the address your machine uses for its default route.
-This was tried from the development machine against its own network address, not
-yet from a second device.
+The owner opened the dashboard from a second device in Milestone 1; the API was
+not reported separately, and no login has been tried from another device.
 
 To keep both on this machine, set `PUBLISH_ADDR=127.0.0.1` in `dev/local.env` and
 run `just up`. `PUBLISH_ADDR` must be an IPv4 address; it can also be one address
@@ -201,8 +308,9 @@ Limits:
   a firewalld zone that accepts it
   ([Docker's documentation](https://docs.docker.com/engine/network/packet-filtering-firewalls/)).
   Not verified on the development machine.
-- Both are plain HTTP: a password or token sent over the network can be read on
-  the way. The dashboard has no login.
+- Both are plain HTTP: a password, cookie or token sent over the network can be
+  read on the way. The dashboard has no login page, and a browser is expected to
+  drop the `Secure` session cookie on this address.
 - Use the IP address, not a host name: the Vite dev server refuses host names it
   does not know.
 - Postgres, the emulator and StackPort stay on 127.0.0.1 whatever `PUBLISH_ADDR`
@@ -234,8 +342,9 @@ instead set another `STACKPORT_PORT` in `dev/local.env`. `just dev` names port
 5173; the dev server does not move to another port.
 
 **`just dev` or `just ui` stops with "... is gone, not by this ..." or "... was
-stopped, not by this ..." after `just up`.** `just up` replaced the emulator, so it removed the containers that shared its
-network. It prints a line saying so. Start `just dev` or `just ui` again.
+stopped, not by this ..." after `just up`.** `just up` replaced the emulator, so
+it removed the containers that shared its network. It prints a line saying so.
+Start `just dev` or `just ui` again.
 
 **"the emulator was restarted or replaced".** The same cause, or the emulator
 restarted by itself. Run `just up`, then `just dev` or `just ui` again.
@@ -287,7 +396,9 @@ The full list, with open decisions and deferred fixes, is in
 
 - macOS, containers included
 - arm64
-- Access from a second device on the network
+- A login from another device on the network, or in any browser
+- What client address the API sees for other devices, which the login limit
+  per client depends on
 - The CI workflow (`.github/workflows/ci.yml`): the repository has no remote; the
   file passes `actionlint` only
 - Image builds and StackPort behind an HTTP proxy
@@ -305,6 +416,11 @@ The full list, with open decisions and deferred fixes, is in
 | `aws-smithy-http-client` | An HTTPS client that uses no proxy |
 | `aws-sdk-sts` (test only) | Sends a request in the proxy test |
 | `tracing-subscriber` | Writes service logs |
+| `argon2` | Password hashing |
+| `sha2`, `hmac` | Hashes of tokens and bodies; CSRF tokens |
+| `base64` | Strict base64url |
+| `time` | Times and their RFC 3339 form |
+| `rcgen`, `tokio-rustls` (test only) | A TLS server with a certificate that nothing trusts |
 | `tower` (test only) | Sends one request to the API router |
 | `vitest`, `jsdom`, `@testing-library/react`, `@testing-library/dom` | Web tests |
 | `eslint`, `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `globals` | Web lint |

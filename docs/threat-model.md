@@ -88,8 +88,9 @@ that made it send requests of an attacker's choosing would reach both on
 
 `api` does not depend on the signer or the KMS client
 (`devtool/tests/dependency_rules.rs`: `the_api_cannot_sign`); only IAM in a real
-account can enforce that it cannot sign (see the last section). The helper will not trust the agent, the
-API or the network: it will check each job's signature itself.
+account can enforce that it cannot sign (see the last section). The helper will
+not trust the agent, the API or the network: it will check each job's signature
+itself.
 
 ## Tenant isolation
 
