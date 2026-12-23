@@ -211,7 +211,8 @@ session that is valid until it expires.
     patchfleet-agent enroll --server <url> --state-dir <dir> [--token-file <path>]
 
 The token is read from standard input, or from the file; it is never an
-argument. The server must be an `https` URL. A debug build, which is what
+argument. The server must be an `https` URL without a path: a path prefix, such
+as `https://example.com/fleet`, is not supported. A debug build, which is what
 `cargo run` makes, also takes `--allow-insecure-http`, which the local API
 needs; a release build has no such option (`just release-flags` checks it).
 

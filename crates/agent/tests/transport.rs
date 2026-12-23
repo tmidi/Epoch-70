@@ -39,12 +39,37 @@ fn https_is_accepted() {
     for url in [
         "https://patchfleet.example.com",
         "HTTPS://patchfleet.example.com:8443/",
-        "https://127.0.0.1:3000/behind/a/proxy",
+        "https://127.0.0.1:3000/",
         "https://[::1]:3000",
     ] {
         let checked = check(url).unwrap();
         assert_eq!(checked.scheme(), "https", "{url}");
+        assert_eq!(checked.path(), "/", "{url}");
     }
+}
+
+/// The API verifies the path that it routes on, so a proxy that takes a prefix away
+/// would break every signature.
+#[test]
+fn a_path_is_refused() {
+    for url in [
+        "https://127.0.0.1:3000/behind/a/proxy",
+        "https://patchfleet.example.com/fleet",
+        "https://patchfleet.example.com/fleet/",
+        "https://patchfleet.example.com//",
+        "https://patchfleet.example.com/%2F",
+    ] {
+        let error = check(url).unwrap_err();
+        assert_eq!(error, TransportError::Path, "{url}");
+        let message = error.to_string();
+        assert!(
+            message.contains("path prefix is not supported"),
+            "{message}"
+        );
+        assert_eq!(message.lines().count(), 1, "{message}");
+    }
+    // No path at all, once it is resolved.
+    assert!(check("https://patchfleet.example.com/fleet/..").is_ok());
 }
 
 #[test]
@@ -624,9 +649,16 @@ mod exchange {
     }
 
     #[tokio::test]
-    async fn the_signed_path_is_the_one_sent_behind_a_prefix() {
+    async fn the_signed_path_is_the_one_sent() {
+        for path in ["", "/"] {
+            assert_signed_path_is_sent(path).await;
+        }
+    }
+
+    /// Enrolls and checks in at a server whose URL ends with `path`.
+    async fn assert_signed_path_is_sent(path: &str) {
         let checked_in = answer("200 OK", "", r#"{"server_time":0,"protocol_version":1}"#);
-        let server = Fake::new("/fleet%41/a b/", vec![enrolled(), checked_in]).await;
+        let server = Fake::new(path, vec![enrolled(), checked_in]).await;
         let scratch = Scratch::new();
         enroll(&server.url, TOKEN, &scratch.state(), identity())
             .await
@@ -642,18 +674,8 @@ mod exchange {
         let body: EnrollRequest = serde_json::from_slice(&seen[0].body).unwrap();
         let key = public_key_from_sec1(&b64url_decode(&body.public_key).unwrap()).unwrap();
         for (request, context, target, host) in [
-            (
-                &seen[0],
-                Context::Enroll,
-                "/fleet%41/a%20b/agent/v1/enroll",
-                None,
-            ),
-            (
-                &seen[1],
-                Context::Request,
-                "/fleet%41/a%20b/agent/v1/checkin",
-                Some(HOST),
-            ),
+            (&seen[0], Context::Enroll, "/agent/v1/enroll", None),
+            (&seen[1], Context::Request, "/agent/v1/checkin", Some(HOST)),
         ] {
             assert_eq!(request.method, "POST");
             assert_eq!(request.target, target);
@@ -674,6 +696,27 @@ mod exchange {
             );
         }
         assert_eq!(seen[1].header(HEADER_HOST), HOST.to_string());
+    }
+
+    #[tokio::test]
+    async fn a_server_with_a_path_in_the_state_is_refused() {
+        let server = Fake::new("", vec![enrolled()]).await;
+        let scratch = Scratch::new();
+        enroll(&server.url, TOKEN, &scratch.state(), identity())
+            .await
+            .unwrap();
+        let file = scratch.0.join("host.json");
+        let mut host: serde_json::Value =
+            serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        host["server"] = format!("{}fleet", server.url).into();
+        fs::write(&file, host.to_string()).unwrap();
+
+        let error = AgentClient::from_state_allowing_insecure_http(&scratch.state()).unwrap_err();
+        assert!(
+            matches!(error, ClientError::Transport(TransportError::Path)),
+            "{error:?}"
+        );
+        assert_eq!(server.seen().len(), 1);
     }
 
     #[tokio::test]

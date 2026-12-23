@@ -25,10 +25,14 @@ pub enum TransportError {
     /// `?` or `#` in the URL.
     #[error("the server URL must not have a query or a fragment")]
     QueryOrFragment,
+    /// A path other than `/`.
+    #[error("the server URL must not have a path: a path prefix is not supported")]
+    Path,
 }
 
-/// Checks the URL of a server. A path is allowed and kept: the agent's paths are
-/// appended to it.
+/// Checks the URL of a server. It must have no path but `/`: the signature covers
+/// the path that the agent sends, and the API verifies the one that it receives, so
+/// behind a prefix a request would either find no route or fail its signature.
 ///
 /// Only `https` passes. A debug build has a second argument that also lets `http`
 /// through; a release build does not have it at all.
@@ -48,6 +52,10 @@ pub fn check_server_url(
     }
     if url.query().is_some() || url.fragment().is_some() {
         return Err(TransportError::QueryOrFragment);
+    }
+    // `/` also when the text has none.
+    if url.path() != "/" {
+        return Err(TransportError::Path);
     }
     Ok(url)
 }
@@ -70,10 +78,11 @@ pub(crate) fn http_client(server: &Url) -> Result<reqwest::Client, reqwest::Erro
         .build()
 }
 
-/// The URL of the agent route `route` on `server`, behind the path `server` has.
+/// The URL of the agent route `route` on `server`, a URL that [`check_server_url`]
+/// passed.
 pub(crate) fn endpoint(server: &Url, route: &str) -> Url {
     let mut url = server.clone();
-    url.set_path(&format!("{}{route}", server.path().trim_end_matches('/')));
+    url.set_path(route);
     url
 }
 
@@ -82,17 +91,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_route_is_appended_to_the_servers_path() {
-        for (server, expected) in [
-            ("https://h.example", "https://h.example/agent/v1/checkin"),
-            ("https://h.example/", "https://h.example/agent/v1/checkin"),
-            (
-                "https://h.example/a%41/b c/",
-                "https://h.example/a%41/b%20c/agent/v1/checkin",
-            ),
-        ] {
-            let server = Url::parse(server).unwrap();
-            assert_eq!(endpoint(&server, "/agent/v1/checkin").as_str(), expected);
+    fn a_route_is_the_path_on_the_server() {
+        for server in ["https://h.example:8443", "https://h.example:8443/"] {
+            let url = endpoint(&Url::parse(server).unwrap(), "/agent/v1/checkin");
+            assert_eq!(url.as_str(), "https://h.example:8443/agent/v1/checkin");
         }
     }
 }
