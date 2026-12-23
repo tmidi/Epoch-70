@@ -10,7 +10,10 @@
 # local.env beside this file only, whatever the shell holds, and no variable can
 # name another file: the tests use a copy of this directory instead. Also unsets
 # the shell's COMPOSE_* variables that choose the project, the files or the
-# profiles. Returns 1, with one line on standard error, when
+# profiles, and DEV_ADMIN_EMAIL and DEV_ADMIN_PASSWORD: a recipe that sources
+# local.env afterwards has them from the file or not at all. So source this file
+# before local.env, never after it: it also checks that sourcing local.env shows
+# nothing of it. Returns 1, with one line on standard error, when
 #   - local.env exists but cannot be read, has Windows line endings, or a line of
 #     it fails: the settings after that line would silently be the defaults;
 #   - PUBLISH_ADDR or STACKPORT_PORT is mistyped, PUBLISH_ADDR is not an IPv4
@@ -29,6 +32,9 @@ _compose_local_env=$_compose_dir/local.env
 # `down -v` could act on another project, and a plain `up` could start profiles.
 unset COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_FILE COMPOSE_PATH_SEPARATOR \
     COMPOSE_ENV_FILES
+
+# Settings of `devtool seed` alone: nothing of the shell may stand in for them.
+unset DEV_ADMIN_EMAIL DEV_ADMIN_PASSWORD
 
 # Fails, with one line, unless the file is one that bash can read to its end.
 _compose_check_file() {

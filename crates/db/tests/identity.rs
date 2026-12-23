@@ -316,6 +316,19 @@ async fn a_provisioned_tenant_and_its_key_are_found_again() {
     assert!(new_user(&mut provisioner, tenant, Role::Viewer).await.0 != tenant.0);
 }
 
+/// The test database's owner is a superuser, which no policy holds back: only the
+/// query's own condition keeps other tenants' memberships out.
+#[tokio::test]
+async fn a_membership_role_is_that_of_the_tenant_asked_for() {
+    let (tenant, other) = (new_tenant().await, new_tenant().await);
+    let mut provisioner = provisioner().await;
+
+    let own = provisioner.membership_role(tenant.id, tenant.admin).await;
+    assert_eq!(own.unwrap(), Some(Role::Admin));
+    let elsewhere = provisioner.membership_role(tenant.id, other.admin).await;
+    assert_eq!(elsewhere.unwrap(), None);
+}
+
 // The login throttle.
 
 fn new_key() -> String {

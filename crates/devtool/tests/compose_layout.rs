@@ -1118,6 +1118,89 @@ fn up_completes_half_of_the_admin_settings() {
     assert_eq!(setting(&after, "DEV_ADMIN_PASSWORD").len(), 32);
 }
 
+/// The recipes that source `dev/local.env` themselves.
+const SOURCING_RECIPES: [&str; 3] = ["seed", "test-db", "test-emulator"];
+
+/// Runs a recipe of the `justfile` in a scratch checkout with `local_env` as its
+/// `dev/local.env`. `docker` and `curl` are stubs that satisfy the preflight
+/// checks, and `cargo` only says which admin settings it got.
+fn run_recipe(name: &str, recipe: &str, local_env: &str, vars: &[(&str, &str)]) -> Output {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = scratch_checkout(name);
+    for file in ["justfile", "dev/preflight.sh", "dev/emulator.env"] {
+        std::fs::copy(workspace().join(file), root.join(file)).unwrap();
+        std::fs::set_permissions(root.join(file), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(root.join("dev/local.env"), local_env).unwrap();
+    let emulator = root.join(".aws/emulator/9297");
+    std::fs::create_dir_all(&emulator).unwrap();
+    for file in ["ca.pem", "emulator_credentials"] {
+        std::fs::write(emulator.join(file), "").unwrap();
+    }
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for (tool, script) in [
+        ("docker", "exit 0"),
+        ("curl", "printf ok"),
+        (
+            "cargo",
+            "echo \"cargo ran: ${DEV_ADMIN_EMAIL-unset} ${DEV_ADMIN_PASSWORD-unset}\"",
+        ),
+    ] {
+        std::fs::write(bin.join(tool), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(bin.join(tool), PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    clean("just")
+        .current_dir(&root)
+        .arg(recipe)
+        .env("PATH", path)
+        .env("HOME", &root)
+        .envs(vars.iter().copied())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_recipe_does_not_echo_a_mistyped_line() {
+    for recipe in SOURCING_RECIPES {
+        for name in ["DEV_ADMIN_PASSWORD", "DEV_ADMIN_EMAIL"] {
+            let local_env = format!("{name}= mistyped-value\n");
+            let output = run_recipe(&format!("mistyped-{recipe}"), recipe, &local_env, &[]);
+
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{recipe}: {stdout}");
+            assert!(stderr.contains("dev/local.env"), "{recipe}: {stderr}");
+            for shown in [&stdout, &stderr] {
+                assert!(!shown.contains("mistyped-value"), "{recipe}: {shown}");
+            }
+            assert!(!stdout.contains("cargo ran"), "{recipe}: {stdout}");
+        }
+    }
+}
+
+#[test]
+fn a_recipe_takes_the_admin_settings_from_local_env_only() {
+    let shell = [
+        ("DEV_ADMIN_EMAIL", "shell@example.test"),
+        ("DEV_ADMIN_PASSWORD", "from-the-shell"),
+    ];
+    let file = "DEV_ADMIN_EMAIL=me@example.test\nexport DEV_ADMIN_PASSWORD=from-the-file\n";
+    for recipe in SOURCING_RECIPES {
+        for (local_env, expected) in [
+            ("", "cargo ran: unset unset\n"),
+            (file, "cargo ran: me@example.test from-the-file\n"),
+        ] {
+            let output = run_recipe(&format!("shell-{recipe}"), recipe, local_env, &shell);
+
+            assert_eq!(stdout_of(output), expected, "{recipe}");
+        }
+    }
+}
+
 #[test]
 fn an_old_or_unknown_docker_engine_is_refused() {
     let check = |version: &str| {

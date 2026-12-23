@@ -28,6 +28,8 @@ seed:
     #!/usr/bin/env bash
     set -euo pipefail
     [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    # First: it refuses a file that sourcing would echo lines of.
+    . dev/compose-env.sh
     set -a
     . dev/local.env
     set +a
@@ -95,6 +97,8 @@ test-db:
     #!/usr/bin/env bash
     set -euo pipefail
     [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    # First: it refuses a file that sourcing would echo lines of.
+    . dev/compose-env.sh
     set -a
     . dev/local.env
     set +a
@@ -108,6 +112,8 @@ test-emulator:
     #!/usr/bin/env bash
     set -euo pipefail
     [ -f dev/local.env ] || { echo "dev/local.env is missing: run \`just up\`" >&2; exit 1; }
+    # First: it refuses a file that sourcing would echo lines of.
+    . dev/compose-env.sh
     set -a
     . dev/local.env
     set +a

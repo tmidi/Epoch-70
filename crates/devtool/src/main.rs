@@ -107,6 +107,9 @@ async fn seed_identity(env: &CheckedEnv) -> Result<(), String> {
     print_items(&SeedReport {
         items: report.items,
     });
+    for note in report.notes {
+        println!("{note}");
+    }
     if report.password_differs {
         println!(
             "the password in dev/local.env is not that of {email}, which is kept: \

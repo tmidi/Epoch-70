@@ -85,12 +85,15 @@ agent on this machine. It prints no password or token:
 
 ```bash
 (
-    set -eu
     umask 077
+    unset DEV_ADMIN_EMAIL DEV_ADMIN_PASSWORD
+    # Output dropped: bash would show the value of a mistyped line.
+    . ./dev/local.env >/dev/null 2>&1
+    : "${DEV_ADMIN_EMAIL:?run just up}" "${DEV_ADMIN_PASSWORD:?run just up}"
+    set -eu
     api=http://127.0.0.1:3000
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
-    eval "$(grep -E '^DEV_ADMIN_(EMAIL|PASSWORD)=' dev/local.env)"
     printf '{"email":"%s","password":"%s"}' "$DEV_ADMIN_EMAIL" "$DEV_ADMIN_PASSWORD" |
         curl -sf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
             --data-binary @- "$api/api/v1/session"

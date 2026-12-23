@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::audit::{self, Entry};
 use crate::tenant::set_tenant;
+use crate::users::role_column;
 use crate::{
     Actor, DbError, OWNER_URL, Role, SigningKeyId, TenantId, TenantStatus, UserId, connect_error,
     parse_url, query_error,
@@ -159,20 +160,24 @@ impl Provisioner {
             .map_err(query_error)
     }
 
-    /// Whether the user has a role in the tenant.
-    pub async fn is_member(&mut self, tenant: TenantId, user: UserId) -> Result<bool, DbError> {
+    /// The user's role in the tenant; `None` when it is not a member.
+    pub async fn membership_role(
+        &mut self,
+        tenant: TenantId,
+        user: UserId,
+    ) -> Result<Option<Role>, DbError> {
         let mut tx = self.begin(tenant).await?;
         // The condition on the tenant: as in `active_signing_key`.
-        let member: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM memberships WHERE tenant_id = $1 AND user_id = $2)",
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT role FROM memberships WHERE tenant_id = $1 AND user_id = $2",
         )
         .bind(tenant.0)
         .bind(user.0)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(query_error)?;
         tx.commit().await.map_err(query_error)?;
-        Ok(member)
+        role.as_deref().map(role_column).transpose()
     }
 
     pub async fn add_membership(

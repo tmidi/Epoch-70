@@ -40,6 +40,8 @@ pub struct IdentityReport {
     pub items: Vec<(String, Outcome)>,
     /// The user existed with another password than the one given, which it keeps.
     pub password_differs: bool,
+    /// What the items do not say about the user, one line each.
+    pub notes: Vec<String>,
 }
 
 /// Why the seed stopped. One line, without a password or a key.
@@ -94,8 +96,7 @@ pub async fn seed_identity(
 
     let (tenant, tenant_outcome) = ensure_tenant(&mut provisioner, settings.tenant_name).await?;
     let key_outcome = ensure_signing_key(&mut provisioner, tenant, &settings).await?;
-    let (user_outcome, password_differs) =
-        ensure_admin(&mut provisioner, tenant, &settings).await?;
+    let admin = ensure_admin(&mut provisioner, tenant, &settings).await?;
 
     Ok(IdentityReport {
         items: vec![
@@ -104,9 +105,10 @@ pub async fn seed_identity(
                 format!("signing key {}", settings.key_path.display()),
                 key_outcome,
             ),
-            (format!("user {}", settings.email), user_outcome),
+            (format!("user {}", settings.email), admin.outcome),
         ],
-        password_differs,
+        password_differs: admin.password_differs,
+        notes: admin.note.into_iter().collect(),
     })
 }
 
@@ -171,14 +173,20 @@ fn create_key_directory(key_path: &Path) -> Result<(), IdentityError> {
     }
 }
 
-/// The user and its membership. Also says whether an existing user has another
-/// password.
+struct Admin {
+    /// Of the user itself, not of its membership.
+    outcome: Outcome,
+    password_differs: bool,
+    note: Option<String>,
+}
+
+/// The user and its membership.
 async fn ensure_admin(
     provisioner: &mut Provisioner,
     tenant: TenantId,
     settings: &IdentitySettings<'_>,
-) -> Result<(Outcome, bool), IdentityError> {
-    let (user, mut outcome, password_differs) =
+) -> Result<Admin, IdentityError> {
+    let (user, outcome, password_differs) =
         match provisioner.find_user_by_email(settings.email).await? {
             Some(user) => {
                 let hash = provisioner.password_hash(user).await?;
@@ -193,12 +201,28 @@ async fn ensure_admin(
                 (user, Outcome::Created, false)
             }
         };
-    // A role that the user has already is left as it is.
-    if !provisioner.is_member(tenant, user).await? {
-        provisioner
-            .add_membership(tenant, user, Role::Admin)
-            .await?;
-        outcome = Outcome::Created;
-    }
-    Ok((outcome, password_differs))
+    let IdentitySettings {
+        email, tenant_name, ..
+    } = settings;
+    let note = match provisioner.membership_role(tenant, user).await? {
+        None => {
+            provisioner
+                .add_membership(tenant, user, Role::Admin)
+                .await?;
+            // A new user's membership goes without saying.
+            (outcome == Outcome::Exists)
+                .then(|| format!("added {email} to the tenant {tenant_name} with the role admin"))
+        }
+        Some(Role::Admin) => None,
+        // Left as it is: the seed replaces nothing.
+        Some(role) => Some(format!(
+            "{email} has the role {} in the tenant {tenant_name}, which the seed does not change",
+            role.as_str()
+        )),
+    };
+    Ok(Admin {
+        outcome,
+        password_differs,
+        note,
+    })
 }

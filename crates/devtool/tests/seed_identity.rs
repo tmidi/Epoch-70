@@ -19,7 +19,7 @@ use axum::http::{Method, Request, header};
 use patchfleet_api::{AppState, password, router};
 use patchfleet_appenv::AppEnv;
 use patchfleet_db::testing::TestDatabase;
-use patchfleet_db::{Db, Provisioner, TenantId};
+use patchfleet_db::{Db, Provisioner, Role, TenantId, UserId};
 use patchfleet_devtool::{IdentityError, IdentityReport, IdentitySettings, Outcome, seed_identity};
 use patchfleet_signer::{LocalSigner, Signer};
 use serde_json::{Value, json};
@@ -112,6 +112,24 @@ impl Local {
         Some((id.0, provisioner.password_hash(id).await.unwrap()))
     }
 
+    /// Creates the user, without a membership, and returns it with its hash.
+    async fn create_user(&self, tenant: TenantId) -> (UserId, String) {
+        let hash = password::hash(self.password.clone()).await.unwrap();
+        let user = provisioner()
+            .await
+            .create_user(tenant, &self.email, &hash)
+            .await
+            .unwrap();
+        (user, hash)
+    }
+
+    fn added_note(&self) -> String {
+        format!(
+            "added {} to the tenant {} with the role admin",
+            self.email, self.tenant
+        )
+    }
+
     /// Logs in through the API, as the services' database role.
     async fn log_in(&self, password: &str) -> (u16, Value) {
         let db = Db::connect(TestDatabase::shared().app_url()).await.unwrap();
@@ -157,6 +175,7 @@ async fn the_first_seed_creates_the_tenant_key_and_admin() {
 
     assert_eq!(report.items, local.report(Outcome::Created));
     assert!(!report.password_differs);
+    assert_eq!(report.notes, Vec::<String>::new());
     assert_eq!(mode_of(local.key_path.parent().unwrap()), 0o700);
     assert_eq!(mode_of(&local.key_path), 0o600);
     assert!(local.stored_public_key().await.is_some());
@@ -177,6 +196,7 @@ async fn a_second_seed_changes_nothing() {
 
     assert_eq!(report.items, local.report(Outcome::Exists));
     assert!(!report.password_differs);
+    assert_eq!(report.notes, Vec::<String>::new());
     assert_eq!(local.tenant_id().await, tenant);
     assert!(local.user().await == user, "the user changed");
     assert_eq!(local.stored_public_key().await, key);
@@ -232,20 +252,65 @@ async fn an_interrupted_seed_completes_on_the_next_run() {
 #[tokio::test]
 async fn a_user_left_without_a_membership_gets_one() {
     let local = Local::new();
+    let tenant = provisioner()
+        .await
+        .create_tenant(&local.tenant)
+        .await
+        .unwrap();
+    let (_, hash) = local.create_user(tenant).await;
+
+    let report = local.seed().await;
+
+    assert_eq!(report.items[2].1, Outcome::Exists);
+    assert_eq!(report.notes, [local.added_note()]);
+    assert!(local.user().await.unwrap().1 == hash, "the hash changed");
+    let (status, body) = local.log_in(&local.password).await;
+    assert_eq!((status, &body["role"]), (200, &json!("admin")));
+}
+
+#[tokio::test]
+async fn a_member_of_another_tenant_only_gets_the_local_membership() {
+    let local = Local::new();
     let mut provisioner = provisioner().await;
-    let tenant = provisioner.create_tenant(&local.tenant).await.unwrap();
-    let hash = password::hash(local.password.clone()).await.unwrap();
+    let other = provisioner.create_tenant("Another tenant").await.unwrap();
+    let (user, _) = local.create_user(other).await;
     provisioner
-        .create_user(tenant, &local.email, &hash)
+        .add_membership(other, user, Role::Viewer)
         .await
         .unwrap();
 
     let report = local.seed().await;
 
-    assert_eq!(report.items[2].1, Outcome::Created);
-    assert!(local.user().await.unwrap().1 == hash, "the hash changed");
-    let (status, body) = local.log_in(&local.password).await;
-    assert_eq!((status, &body["role"]), (200, &json!("admin")));
+    assert_eq!(report.items[2].1, Outcome::Exists);
+    assert_eq!(report.notes, [local.added_note()]);
+    let tenant = local.tenant_id().await.unwrap();
+    let role = provisioner.membership_role(tenant, user).await.unwrap();
+    assert_eq!(role, Some(Role::Admin));
+    let role = provisioner.membership_role(other, user).await.unwrap();
+    assert_eq!(role, Some(Role::Viewer));
+}
+
+#[tokio::test]
+async fn an_existing_member_with_another_role_keeps_it() {
+    let local = Local::new();
+    let mut provisioner = provisioner().await;
+    let tenant = provisioner.create_tenant(&local.tenant).await.unwrap();
+    let (user, _) = local.create_user(tenant).await;
+    provisioner
+        .add_membership(tenant, user, Role::Viewer)
+        .await
+        .unwrap();
+
+    let report = local.seed().await;
+
+    assert_eq!(report.items[2].1, Outcome::Exists);
+    let note = format!(
+        "{} has the role viewer in the tenant {}, which the seed does not change",
+        local.email, local.tenant
+    );
+    assert_eq!(report.notes, [note]);
+    let role = provisioner.membership_role(tenant, user).await.unwrap();
+    assert_eq!(role, Some(Role::Viewer));
 }
 
 #[tokio::test]
@@ -381,8 +446,8 @@ fn output_of(output: &Output, secrets: &[&str]) -> (String, String) {
 }
 
 /// The only test that uses the tenant name and the key path of the binary.
-#[test]
-fn seed_output_never_contains_the_password() {
+#[tokio::test]
+async fn seed_output_never_contains_the_password() {
     let local = Local::new();
     let other = random_password();
     let secrets = [local.password.as_str(), other.as_str()];
@@ -412,6 +477,28 @@ fn seed_output_never_contains_the_password() {
         local.email
     );
     assert!(stdout.ends_with(&(lines("exists") + &warning)), "{stdout}");
+
+    // What the seed has to say beyond its lines reaches the output.
+    let left = Local::new();
+    let tenant = provisioner()
+        .await
+        .find_tenant_by_name("Local development")
+        .await
+        .unwrap()
+        .unwrap();
+    left.create_user(tenant).await;
+    let vars = [
+        ("DEV_ADMIN_EMAIL", left.email.as_str()),
+        ("DEV_ADMIN_PASSWORD", left.password.as_str()),
+    ];
+    let output = run_binary(&local, &vars);
+    let (stdout, stderr) = output_of(&output, &[&left.password]);
+    assert!(output.status.success(), "{stderr}");
+    let expected = format!(
+        "exists user {0}\nadded {0} to the tenant Local development with the role admin\n",
+        left.email
+    );
+    assert!(stdout.ends_with(&expected), "{stdout}");
 
     let malformed = &other[1..];
     let output = run_binary(&local, &[("DEV_ADMIN_PASSWORD", malformed)]);
