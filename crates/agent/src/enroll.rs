@@ -112,22 +112,14 @@ pub async fn enroll(
             SendError::NotSent(cause) => EnrollError::NotSent(cause),
             SendError::NoAnswer(cause) => EnrollError::Unconfirmed(cause),
         })?;
-    match answer.status {
-        CREATED => {}
-        // A refusal says that nothing happened.
-        status @ 300..500 => {
-            return Err(EnrollError::Refused(Refusal::of(status, &answer.body)));
-        }
-        status @ 500.. => {
-            return Err(EnrollError::Unconfirmed(
-                Refusal::Server(status).to_string(),
-            ));
-        }
-        status => {
-            return Err(EnrollError::Unconfirmed(
-                Refusal::Unexpected(status).to_string(),
-            ));
-        }
+    if answer.status != CREATED {
+        return Err(match Refusal::of_the_api(answer.status, &answer.body) {
+            Some(refusal) => EnrollError::Refused(refusal),
+            None => {
+                let answered = Refusal::of(answer.status, &answer.body);
+                EnrollError::Unconfirmed(answered.to_string())
+            }
+        });
     }
     let enrolled: EnrollResponse =
         serde_json::from_slice(&answer.body).map_err(|_| EnrollError::Unusable)?;

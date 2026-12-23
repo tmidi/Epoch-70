@@ -69,8 +69,11 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// What an answer that is not a success means.
-    pub(crate) fn of(status: u16, body: &[u8]) -> Self {
+    /// The refusal the API gave: an answer in its error format, with a status and
+    /// a code that it documents together. Only this says that the request changed
+    /// nothing: anything else may come from something between the agent and the
+    /// API, which can have acted on the request.
+    pub(crate) fn of_the_api(status: u16, body: &[u8]) -> Option<Self> {
         #[derive(Deserialize)]
         struct Body {
             error: Coded,
@@ -78,20 +81,31 @@ impl Refusal {
         #[derive(Deserialize)]
         struct Coded {
             code: String,
+            #[serde(rename = "message")]
+            _message: String,
         }
-        let code = serde_json::from_slice::<Body>(body).map(|body| body.error.code);
-        match (status, code.as_deref().unwrap_or_default()) {
+        let code = serde_json::from_slice::<Body>(body).ok()?.error.code;
+        Some(match (status, code.as_str()) {
             (401, "enrollment_token_invalid") => Self::EnrollmentToken,
             (401, "agent_auth_failed") => Self::NotAuthentic,
             (400, "unsupported_protocol") => Self::UnsupportedProtocol,
-            (400, _) => Self::InvalidRequest,
-            (409, _) => Self::KeyEnrolled,
-            (413, _) => Self::TooLarge,
-            (404 | 405, _) => Self::WrongUrl,
-            (300..400, _) => Self::Redirect,
-            (500.., _) => Self::Server(status),
+            (400, "invalid_request") => Self::InvalidRequest,
+            (409, "conflict") => Self::KeyEnrolled,
+            (413, "payload_too_large") => Self::TooLarge,
+            (404, "not_found") | (405, "method_not_allowed") => Self::WrongUrl,
+            _ => return None,
+        })
+    }
+
+    /// What an answer that is not a success means: the API's refusal, or else
+    /// what the status alone tells.
+    pub(crate) fn of(status: u16, body: &[u8]) -> Self {
+        Self::of_the_api(status, body).unwrap_or(match status {
+            404 | 405 => Self::WrongUrl,
+            300..400 => Self::Redirect,
+            500.. => Self::Server(status),
             _ => Self::Unexpected(status),
-        }
+        })
     }
 }
 

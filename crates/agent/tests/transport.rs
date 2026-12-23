@@ -451,10 +451,9 @@ mod exchange {
 
         let error = failed_enrollment(&first.url).await;
 
-        assert!(
-            matches!(error, EnrollError::Refused(Refusal::Redirect)),
-            "{error:?}"
-        );
+        // A redirect is not one of the API's answers: what happened is unknown.
+        assert!(matches!(error, EnrollError::Unconfirmed(_)), "{error:?}");
+        assert!(error.to_string().contains("redirect"), "{error}");
         assert_eq!(first.seen().len(), 1);
         assert!(target.seen().is_empty(), "the redirect was followed");
     }
@@ -554,12 +553,6 @@ mod exchange {
                 Refusal::WrongUrl,
                 "server URL",
             ),
-            (
-                "418 I'm a teapot",
-                "SERVER-TEXT",
-                Refusal::Unexpected(418),
-                "status 418",
-            ),
         ] {
             let server = Fake::new("", vec![refusal(status, code)]).await;
             let error = failed_enrollment(&server.url).await;
@@ -571,7 +564,45 @@ mod exchange {
             messages.push(error.to_string());
         }
         messages.dedup();
-        assert_eq!(messages.len(), 8, "{messages:?}");
+        assert_eq!(messages.len(), 7, "{messages:?}");
+    }
+
+    /// Something in front of the API can answer for it after it has enrolled the
+    /// host: only the API's own refusals say that nothing happened.
+    #[tokio::test]
+    async fn only_the_apis_own_refusals_say_that_nothing_happened() {
+        let html = "<html>SERVER-TEXT</html>";
+        for (answered, hint) in [
+            (answer("408 Request Timeout", "", ""), "status 408"),
+            (refusal("418 I'm a teapot", "conflict"), "status 418"),
+            (answer("401 Unauthorized", "", html), "status 401"),
+            (refusal("401 Unauthorized", "SERVER-TEXT"), "status 401"),
+            (
+                refusal("409 Conflict", "enrollment_token_invalid"),
+                "status 409",
+            ),
+            (answer("409 Conflict", "", html), "status 409"),
+            (
+                answer("409 Conflict", "", r#"{"error":{"code":"conflict"}}"#),
+                "status 409",
+            ),
+            (answer("404 Not Found", "", html), "server URL"),
+            (answer("301 Moved Permanently", "", html), "redirect"),
+            (answer("200 OK", "", "{}"), "status 200"),
+        ] {
+            let server = Fake::new("", vec![answered.clone()]).await;
+            let error = failed_enrollment(&server.url).await;
+            assert!(
+                matches!(error, EnrollError::Unconfirmed(_)),
+                "{answered}: {error:?}"
+            );
+            let message = error.to_string();
+            assert!(message.contains(hint), "{answered}: {message}");
+            assert!(
+                message.contains("may or may not have happened"),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]
