@@ -1970,13 +1970,17 @@ dependencies = [
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
  "aws-sdk-sqs",
+ "axum",
  "p256",
+ "patchfleet-api",
  "patchfleet-appenv",
  "patchfleet-db",
+ "patchfleet-signer",
  "rand",
  "serde_json",
  "thiserror",
  "tokio",
+ "tower",
  "uuid",
 ]
 

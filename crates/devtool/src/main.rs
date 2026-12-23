@@ -1,12 +1,19 @@
+use std::path::Path;
 use std::process::ExitCode;
 
 use patchfleet_appenv::CheckedEnv;
 use patchfleet_db::DbError;
+use patchfleet_devtool::{IdentitySettings, SeedReport};
 use tokio::runtime::Runtime;
 
 const USAGE: &str = "usage: patchfleet-devtool migrate | seed";
 /// Start of the name of every local AWS resource.
 const SEED_PREFIX: &str = "patchfleet-local";
+/// The tenant of a developer's machine.
+const TENANT_NAME: &str = "Local development";
+/// Its private job-signing key. Git-ignored, and relative to the checkout, where
+/// the recipes run.
+const KEY_PATH: &str = "dev/keys/local-job-signing.pem";
 
 fn main() -> ExitCode {
     let env = match patchfleet_appenv::check_process_env() {
@@ -64,21 +71,54 @@ fn seed(env: &CheckedEnv) -> ExitCode {
         let config = patchfleet_appenv::aws::aws_sdk_config(env)
             .await
             .map_err(|error| error.to_string())?;
-        patchfleet_devtool::seed(&config, SEED_PREFIX)
+        let report = patchfleet_devtool::seed(&config, SEED_PREFIX)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        print_items(&report);
+        seed_identity(env).await
     });
     match result {
-        Ok(report) => {
-            for (item, outcome) in report.items {
-                println!("{outcome} {item}");
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The tenant, its signing key and the admin user, in the database.
+async fn seed_identity(env: &CheckedEnv) -> Result<(), String> {
+    let Ok(owner_url) = std::env::var("DATABASE_URL") else {
+        return Err("DATABASE_URL is not set: run `just up`".to_owned());
+    };
+    // Unset is as good as empty: the seed refuses both.
+    let email = std::env::var("DEV_ADMIN_EMAIL").unwrap_or_default();
+    let password = std::env::var("DEV_ADMIN_PASSWORD").unwrap_or_default();
+    let report = patchfleet_devtool::seed_identity(IdentitySettings {
+        owner_url: &owner_url,
+        tenant_name: TENANT_NAME,
+        email: &email,
+        password: &password,
+        key_path: Path::new(KEY_PATH),
+        app_env: env.app_env(),
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    print_items(&SeedReport {
+        items: report.items,
+    });
+    if report.password_differs {
+        println!(
+            "the password in dev/local.env is not that of {email}, which is kept: \
+             a login with it fails; `just reset` recreates both"
+        );
+    }
+    Ok(())
+}
+
+fn print_items(report: &SeedReport) {
+    for (item, outcome) in &report.items {
+        println!("{outcome} {item}");
     }
 }
 

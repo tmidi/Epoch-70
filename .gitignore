@@ -1,5 +1,7 @@
 target/
 dev/local.env
+# The private job-signing key, and any temporary file left beside it.
+dev/keys/
 dev/.venv-stackport/
 dev/.stackport/
 web/node_modules/

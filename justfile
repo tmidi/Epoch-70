@@ -2,7 +2,7 @@
 default:
     @just --list
 
-# Start Postgres and the AWS Emulator, then migrate the database and seed the emulator.
+# Start Postgres and the AWS Emulator, then migrate the database and seed both.
 up:
     dev/up.sh
 
@@ -23,7 +23,7 @@ reset:
     compose --profile "*" down -v
     {{ quote(just_executable()) }} up
 
-# Create the local AWS resources. Safe to run again.
+# Create the local AWS resources, tenant, signing key and admin user. Safe to run again.
 seed:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -33,6 +33,7 @@ seed:
     set +a
     . dev/emulator.env
     dev/preflight.sh emulator
+    dev/preflight.sh postgres
     cargo run --locked -p patchfleet-devtool -- seed
 
 # Run the services and the web dev server as containers until Ctrl+C.

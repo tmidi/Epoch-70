@@ -300,7 +300,16 @@ fn the_service_image_uses_the_pinned_toolchain() {
 #[test]
 fn build_contexts_exclude_secrets() {
     let ignored = read(".dockerignore");
-    for line in ["dev/local.env", "**/.env*", "target/", ".git/"] {
+    // `dev/keys/` whole: a crash can leave a temporary file with the private key.
+    for line in ["dev/local.env", "dev/keys/", "**/.env*", "target/", ".git/"] {
+        assert!(ignored.lines().any(|l| l == line), "missing {line}");
+    }
+}
+
+#[test]
+fn git_ignores_the_local_secrets() {
+    let ignored = read(".gitignore");
+    for line in ["dev/local.env", "dev/keys/"] {
         assert!(ignored.lines().any(|l| l == line), "missing {line}");
     }
 }
@@ -1030,6 +1039,83 @@ fn up_completes_or_refuses_half_of_the_app_role_settings() {
         assert!(!stderr.contains("secret"), "{stderr}");
         assert_eq!(std::fs::read_to_string(file).unwrap(), before);
     }
+}
+
+const ADMIN_EMAIL_LINE: &str = "DEV_ADMIN_EMAIL=admin@patchfleet.test";
+
+/// Fails unless `local_env` has the admin's address and a generated password,
+/// which `output` does not show. Returns the password.
+#[track_caller]
+fn assert_admin_settings<'a>(local_env: &'a str, output: &Output) -> &'a str {
+    assert_eq!(
+        setting(local_env, "DEV_ADMIN_EMAIL"),
+        "admin@patchfleet.test"
+    );
+    let password = setting(local_env, "DEV_ADMIN_PASSWORD");
+    assert_eq!(password.len(), 32);
+    assert!(password.bytes().all(|b| b"0123456789abcdef".contains(&b)));
+    for shown in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(shown).contains(password));
+    }
+    password
+}
+
+#[test]
+fn up_adds_the_admin_settings_once() {
+    let password = "0123456789abcdef".repeat(3);
+    // A file from before the admin user, with and without a last newline.
+    let old = format!(
+        "# kept\nAPP_DATABASE_PASSWORD={password}\n\
+         APP_DATABASE_URL=postgres://patchfleet_app:{password}@127.0.0.1:5432/patchfleet"
+    );
+    for (name, before) in [
+        ("up-no-admin", format!("{old}\n")),
+        ("up-no-admin-no-newline", old.clone()),
+    ] {
+        let (output, file) = up_without_docker(name, Some(&before));
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            after.starts_with(&format!("{old}\n{ADMIN_EMAIL_LINE}\n")),
+            "{name}"
+        );
+        assert_admin_settings(&after, &output);
+
+        let (_, file) = up_without_docker(name, Some(&after));
+        assert!(std::fs::read_to_string(file).unwrap() == after, "{name}");
+    }
+}
+
+#[test]
+fn up_creates_a_local_env_with_a_random_admin_password() {
+    let (output, file) = up_without_docker("up-new-admin", None);
+    let first = std::fs::read_to_string(file).unwrap();
+    let (other_output, file) = up_without_docker("up-new-admin-again", None);
+    let second = std::fs::read_to_string(file).unwrap();
+
+    assert!(
+        assert_admin_settings(&first, &output) != assert_admin_settings(&second, &other_output),
+        "two machines got one password"
+    );
+}
+
+#[test]
+fn up_completes_half_of_the_admin_settings() {
+    let kept = "DEV_ADMIN_PASSWORD=ffffffffffffffffffffffffffffffff\n";
+    let (_, file) = up_without_docker("up-admin-password-only", Some(kept));
+    let after = std::fs::read_to_string(file).unwrap();
+    assert!(after.starts_with(kept));
+    assert_eq!(
+        setting(&after, "DEV_ADMIN_PASSWORD"),
+        "ffffffffffffffffffffffffffffffff"
+    );
+    assert_eq!(setting(&after, "DEV_ADMIN_EMAIL"), "admin@patchfleet.test");
+
+    let kept = "export DEV_ADMIN_EMAIL=me@example.test\n";
+    let (_, file) = up_without_docker("up-admin-email-only", Some(kept));
+    let after = std::fs::read_to_string(file).unwrap();
+    assert!(after.starts_with(kept));
+    assert!(!after.contains(ADMIN_EMAIL_LINE));
+    assert_eq!(setting(&after, "DEV_ADMIN_PASSWORD").len(), 32);
 }
 
 #[test]

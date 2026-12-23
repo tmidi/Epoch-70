@@ -2,6 +2,7 @@
 .git/
 target/
 dev/local.env
+dev/keys/
 **/.env*
 dev/.venv-stackport/
 dev/.stackport/

@@ -13,14 +13,19 @@ aws-sdk-kms.workspace = true
 aws-sdk-s3.workspace = true
 aws-sdk-secretsmanager.workspace = true
 aws-sdk-sqs.workspace = true
+patchfleet-api.workspace = true
 patchfleet-appenv.workspace = true
 patchfleet-db.workspace = true
+patchfleet-signer.workspace = true
 rand.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 
 [dev-dependencies]
+axum.workspace = true
 p256.workspace = true
+patchfleet-db = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["macros"] }
+tower.workspace = true
 uuid = { workspace = true, features = ["v4"] }

@@ -150,6 +150,31 @@ impl Provisioner {
         Ok(id.map(UserId))
     }
 
+    /// The stored PHC string of a user's password.
+    pub async fn password_hash(&mut self, user: UserId) -> Result<String, DbError> {
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+            .bind(user.0)
+            .fetch_one(&mut self.connection)
+            .await
+            .map_err(query_error)
+    }
+
+    /// Whether the user has a role in the tenant.
+    pub async fn is_member(&mut self, tenant: TenantId, user: UserId) -> Result<bool, DbError> {
+        let mut tx = self.begin(tenant).await?;
+        // The condition on the tenant: as in `active_signing_key`.
+        let member: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM memberships WHERE tenant_id = $1 AND user_id = $2)",
+        )
+        .bind(tenant.0)
+        .bind(user.0)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(query_error)?;
+        tx.commit().await.map_err(query_error)?;
+        Ok(member)
+    }
+
     pub async fn add_membership(
         &mut self,
         tenant: TenantId,

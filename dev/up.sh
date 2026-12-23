@@ -17,11 +17,18 @@ assigned() {
     LC_ALL=C grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" dev/local.env >/dev/null
 }
 
+# Ends the last line of dev/local.env if it lacks its newline, so that what is
+# appended starts a line of its own.
+end_last_line() {
+    # The substitution drops a newline, so it is empty when the file ends with one.
+    [ -z "$(tail -c 1 dev/local.env)" ] || echo >>dev/local.env
+}
+
 # Adds the settings of the database role `patchfleet_app` to a dev/local.env that
 # lacks them: a new one, or one from before the role existed. Only appends, which
 # keeps the file's mode and other lines. Never prints a value.
 add_app_role_settings() {
-    local app_password lines newline=
+    local app_password lines
     if assigned APP_DATABASE_PASSWORD; then
         ! assigned APP_DATABASE_URL || return 0
         # In a bash of its own: nothing else from the file reaches this script.
@@ -36,11 +43,23 @@ add_app_role_settings() {
         lines="APP_DATABASE_PASSWORD=$app_password"$'\n'
     fi
     lines=${lines}APP_DATABASE_URL=postgres://patchfleet_app:$app_password@127.0.0.1:5432/patchfleet
-    # The last line may lack its newline. The substitution drops a newline, so
-    # it is empty when the file ends with one.
-    [ -z "$(tail -c 1 dev/local.env)" ] || newline=$'\n'
-    printf '%s%s\n' "$newline" "$lines" >>dev/local.env
+    end_last_line
+    printf '%s\n' "$lines" >>dev/local.env
     echo "Added the settings of the database role patchfleet_app to dev/local.env"
+}
+
+# Adds the address and a random password of the local admin user, which `devtool
+# seed` creates, to a dev/local.env that lacks them. As above: only appends.
+add_admin_settings() {
+    local email= password=
+    assigned DEV_ADMIN_EMAIL || email=missing
+    assigned DEV_ADMIN_PASSWORD || password=missing
+    [ -n "$email$password" ] || return 0
+    end_last_line
+    [ -z "$email" ] || echo 'DEV_ADMIN_EMAIL=admin@patchfleet.test' >>dev/local.env
+    # Straight into the file: never in a variable, which `bash -x` would show.
+    [ -z "$password" ] || openssl rand -hex 16 | sed 's/^/DEV_ADMIN_PASSWORD=/' >>dev/local.env
+    echo "Added the settings of the local admin user to dev/local.env"
 }
 
 for tool in docker cargo openssl curl; do
@@ -71,6 +90,7 @@ fi
 # Stops here on a dev/local.env it cannot use, before Docker runs.
 . dev/compose-env.sh
 add_app_role_settings
+add_admin_settings
 . dev/app-containers.sh
 docker compose version >/dev/null 2>&1 || fail "the Docker Compose plugin is not installed"
 docker info >/dev/null 2>&1 || fail "cannot reach the Docker daemon: is it running, and may you use it?"
@@ -129,7 +149,9 @@ fi
 
 compose exec -T emulator aws-emulator -v
 
-# DATABASE_URL, and the variables for devtool's start-up guard and AWS calls.
+# DATABASE_URL, the admin user's settings, and the variables for devtool's
+# start-up guard and AWS calls. Under `bash -x` this would show the passwords.
+{ set +x; } 2>/dev/null
 set -a
 . dev/local.env
 set +a

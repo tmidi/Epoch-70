@@ -10,9 +10,11 @@ publish = false
 # Versions shared by more than one crate are declared here.
 [workspace.dependencies]
 # Our own crates.
+patchfleet-api = { path = "crates/api" }
 patchfleet-appenv = { path = "crates/appenv" }
 patchfleet-db = { path = "crates/db" }
 patchfleet-protocol = { path = "crates/protocol" }
+patchfleet-signer = { path = "crates/signer" }
 
 # Third-party crates.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
