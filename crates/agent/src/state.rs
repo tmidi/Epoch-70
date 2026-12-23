@@ -144,8 +144,8 @@ impl StateDir {
     }
 
     /// Creates the directory if it is not there, and makes sure that a file can be
-    /// written into it: to find out after the server has counted a token use would
-    /// be too late.
+    /// written into it and linked, as [`write`](Self::write) does: to find out
+    /// after the server has counted a token use would be too late.
     pub(crate) fn prepare(&self) -> Result<(), StateError> {
         let io_error = |source| StateError::Io {
             path: self.path.clone(),
@@ -164,7 +164,14 @@ impl StateDir {
             Err(source) => return Err(io_error(source)),
         }
         let (_, probe) = create_temporary(&self.host_path())?;
-        fs::remove_file(probe).map_err(io_error)
+        let mut second = probe.clone().into_os_string();
+        second.push(".link");
+        // Not every filesystem has hard links.
+        let linked = fs::hard_link(&probe, &second).and_then(|()| fs::remove_file(&second));
+        // The link's name goes first: while it is there, so is the name it was
+        // made from, which no later run takes.
+        let removed = fs::remove_file(&probe);
+        linked.and(removed).map_err(io_error)
     }
 
     /// Writes the three files, the key last. None of them is ever replaced. On
@@ -279,22 +286,19 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), StateError> {
         .write_all(bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::hard_link(&temporary, path));
-    let removed = fs::remove_file(&temporary);
-    linked
-        .map_err(|source| {
-            let path = path.to_owned();
-            if source.kind() == io::ErrorKind::AlreadyExists {
-                StateError::AlreadyEnrolled { path }
-            } else {
-                StateError::Io { path, source }
-            }
-        })
-        .and_then(|()| {
-            removed.map_err(|source| StateError::Io {
-                path: temporary,
-                source,
-            })
-        })
+    // Whether the file was written is what the link says. A temporary name that
+    // cannot be removed stays behind, private like the file, and undoes nothing:
+    // reporting it as a failure would leave a file that the caller takes for
+    // never written.
+    let _ = fs::remove_file(&temporary);
+    linked.map_err(|source| {
+        let path = path.to_owned();
+        if source.kind() == io::ErrorKind::AlreadyExists {
+            StateError::AlreadyEnrolled { path }
+        } else {
+            StateError::Io { path, source }
+        }
+    })
 }
 
 /// Creates a new private file beside `path`. A name that is taken, perhaps by
