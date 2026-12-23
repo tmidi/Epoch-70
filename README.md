@@ -58,6 +58,7 @@ The first `just up` creates `dev/local.env`. It is Git-ignored and holds:
 |---|---|
 | `POSTGRES_PASSWORD`, `DATABASE_URL` | The database owner: for `devtool migrate` and the tests |
 | `APP_DATABASE_PASSWORD`, `APP_DATABASE_URL` | `patchfleet_app`, the role for the services. It owns no table and sees one tenant at a time. `just up` adds both to a file that lacks them and gives the role the password |
+| `DEV_ADMIN_EMAIL`, `DEV_ADMIN_PASSWORD` | The admin user that `devtool seed` creates (see [Log in locally](#log-in-locally)). The password is random on each machine. `just up` adds both to a file that lacks them |
 | `STACKPORT_PORT` | StackPort's port |
 | `PUBLISH_ADDR` | Where the API and the dashboard are published |
 
@@ -66,6 +67,49 @@ dashboard** (see [Access from the local network](#access-from-the-local-network)
 A `dev/local.env` without the line means the same. `POSTGRES_PASSWORD` is also
 stored in the database volume. If you delete the file while the volume exists, run
 `just reset`.
+
+## Log in locally
+
+`just up` and `just seed` create the tenant "Local development", its
+job-signing key and one user with the role `admin`. They never change what is
+there: not the key, not the user's password.
+
+The private key is `dev/keys/local-job-signing.pem`, Git-ignored and left out of
+the images. The database holds its public half. If you delete the key file or
+`dev/local.env`, run `just reset`: without it, the seed stops over the missing
+key, and a new password in `dev/local.env` does not open the old user.
+`just reset` keeps the key file and registers it again.
+
+With `just dev` running, this logs in, creates an enrollment token and enrolls an
+agent on this machine. It prints no password or token:
+
+```bash
+(
+    set -eu
+    umask 077
+    api=http://127.0.0.1:3000
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    eval "$(grep -E '^DEV_ADMIN_(EMAIL|PASSWORD)=' dev/local.env)"
+    printf '{"email":"%s","password":"%s"}' "$DEV_ADMIN_EMAIL" "$DEV_ADMIN_PASSWORD" |
+        curl -sf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
+            --data-binary @- "$api/api/v1/session"
+    sed -n 's/^set-cookie: \([^;]*\).*/Cookie: \1/p' "$dir/headers" >"$dir/auth"
+    sed -n 's/.*"csrf_token":"\([^"]*\)".*/X-CSRF-Token: \1/p' "$dir/session" >>"$dir/auth"
+    curl -sf -H "@$dir/auth" -H 'Content-Type: application/json' --data '{}' \
+        "$api/api/v1/enrollment-tokens" |
+        sed -n 's/.*"token":"\([^"]*\)".*/\1/p' |
+        cargo run --locked -p patchfleet-agent -- enroll --allow-insecure-http \
+            --server "$api" --state-dir target/dev-agent
+    curl -sf -H "@$dir/auth" "$api/api/v1/audit-log?limit=5"
+    echo
+)
+```
+
+The session cookie is `Secure`: a browser keeps it from `http://localhost` only,
+and `curl` does not send it back over plain HTTP by itself, so the example passes
+it by hand. `target/dev-agent` holds the agent's private key; delete it before
+you enroll again.
 
 In a checkout from before 2026-12-22, run `just up` once first: it recreates the
 emulator with its new ports and seeds it again.
@@ -85,7 +129,7 @@ recipe with one line.
 | Command | Result |
 |---|---|
 | `just up` | Starts Postgres and the emulator, prints the addresses it publishes on, waits for health, migrates, seeds |
-| `just seed` | Creates a queue, its dead-letter queue, a bucket, a signing key and a secret. Safe to repeat. No demo tenants before Milestone 2 |
+| `just seed` | Creates a queue, its dead-letter queue, a bucket, a KMS signing key and a secret, then the local tenant, its job-signing key and the admin user. Safe to repeat |
 | `just dev` | Builds and runs `api`, `worker`, `signer` and `web` as containers until Ctrl+C, then removes those four |
 | `just ui` | Runs StackPort as a container until Ctrl+C (see [StackPort](#stackport)) |
 | `just vm-up` / `just vm-down` | Milestone 3 |
@@ -154,7 +198,8 @@ Limits:
   a firewalld zone that accepts it
   ([Docker's documentation](https://docs.docker.com/engine/network/packet-filtering-firewalls/)).
   Not verified on the development machine.
-- Both are plain HTTP, with no login.
+- Both are plain HTTP: a password or token sent over the network can be read on
+  the way. The dashboard has no login.
 - Use the IP address, not a host name: the Vite dev server refuses host names it
   does not know.
 - Postgres, the emulator and StackPort stay on 127.0.0.1 whatever `PUBLISH_ADDR`
