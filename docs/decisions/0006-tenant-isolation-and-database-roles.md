@@ -66,7 +66,7 @@ That the pool is private has no test: it is a `pub(crate)` field.
   hand only; no test repeats it.
 - A new tenant table needs forced row-level security, the policy and a fixture
   before the tests pass; any other new table must be listed as global. A new
-  grant must be added to the exact list. A table without grants fails no test.
+  grant must be added to the exact list. A missing grant fails none of these.
 
 ## Rejected
 

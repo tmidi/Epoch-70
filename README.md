@@ -35,6 +35,10 @@ needs no Rust or Node on the host, and no Python is needed.
 The tested emulator is **AWS Emulator 1.0.1354**. `just up` prints the
 version it runs. The database is the `postgres:19` image.
 
+**`just test`, and so `just check`, passes on Ubuntu or Debian only.** The agent's
+enrollment tests use the identity it detects on the machine they run on, which
+comes from `/proc/sys/kernel/hostname` and `/etc/os-release`.
+
 What has been run was run on Linux x86_64 (Ubuntu, kernel 6.8) only. See
 [Not run yet](#not-run-yet).
 
@@ -201,10 +205,10 @@ browser is expected to keep it only from `localhost` or a loopback address, not
 from the machine's network address; no browser was tried. Five login attempts
 with a wrong password block the e-mail address for up to 15 minutes.
 
-If a step fails after the enrollment, the host stays active and the clean-up has
-deleted its key: revoke it, with the ID from the agent's `enrolled:` line or the
-`host.enrolled` entry of the audit log. A failure after the login leaves a
-session that is valid until it expires.
+If a step fails between the enrollment and the revocation, the host stays active
+and the clean-up has deleted its key: revoke it, with the ID from the agent's
+`enrolled:` line or the `host.enrolled` entry of the audit log. A failure after
+the login leaves a session that is valid until it expires.
 
 ### Enrolling a local agent
 
@@ -340,7 +344,10 @@ runs in the containers, where `127.0.0.1` is the emulator. See
 new access keys and a new certificate on each start. Run `just up` (it seeds
 again), then restart `just dev`. `just dev` and `just ui` notice, remove their
 containers and exit 1. Messages such as
-`emulator is not running: run just up` mean the same.
+`emulator is not running: run just up` mean the same. `just up` also seeds a new
+session key, while Postgres keeps the sessions: whoever was logged in can still
+read, but every unsafe method, logout included, answers `403` `csrf_failed` until
+they log in again or the session expires.
 
 **A port is already in use.** Stop the other program. `just up` names port 5432,
 9297, 3000 or the StackPort port; 3000 cannot be changed. For StackPort you can

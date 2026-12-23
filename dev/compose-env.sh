@@ -12,8 +12,11 @@
 # the shell's COMPOSE_* variables that choose the project, the files or the
 # profiles, and DEV_ADMIN_EMAIL and DEV_ADMIN_PASSWORD: a recipe that sources
 # local.env afterwards has them from the file or not at all. So source this file
-# before local.env, never after it: it also checks that sourcing local.env shows
-# nothing of it. Returns 1, with one line on standard error, when
+# before local.env, never after it: it also refuses a local.env with a syntax error
+# or a line that fails, for which bash would print a message with parts of the file.
+# That does not catch everything: a failing command substitution in an `export`
+# line, as in `export NAME=$(command)`, passes and can still print its error when a
+# recipe sources the file. Returns 1, with one line on standard error, when
 #   - local.env exists but cannot be read, has Windows line endings, or a line of
 #     it fails: the settings after that line would silently be the defaults;
 #   - PUBLISH_ADDR or STACKPORT_PORT is mistyped, PUBLISH_ADDR is not an IPv4
@@ -95,7 +98,7 @@ _compose_read_file() {
     ' bash "$_compose_local_env" "$1" "$2" 2>/dev/null) || settings=
     # Empty also when the file itself exits.
     if [ -z "$settings" ]; then
-        echo "dev/local.env: a line in it fails: run \`bash -eu dev/local.env\` to see which" >&2
+        echo "dev/local.env: a line in it fails: run \`bash -eu dev/local.env\` to see which. Its output may show that line, password included: do not share or paste it" >&2
         return 1
     fi
     printf '%s' "$settings"
