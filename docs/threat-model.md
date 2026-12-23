@@ -128,8 +128,11 @@ that tenant, the role's grants allow:
 
 - reading its memberships, sessions, tokens, hosts, public signing key and audit
   log;
-- **adding a session for any member, which is a login as that user**, and adding
-  an enrollment token, with which to enroll a rogue host;
+- **adding a session for any member, with an expiry of their choosing**: through
+  the API it reads what that user can read, for that long, but every unsafe
+  method is refused without the session key, which is not in the database;
+- deleting sessions, which logs users out, and adding an enrollment token, with
+  which to enroll a rogue host;
 - revoking hosts and tokens, **and undoing a revocation**, since the role may
   update `hosts.status` and `enrollment_tokens.revoked_at`;
 - deleting used nonces, so that a captured agent request passes again within its
@@ -145,7 +148,9 @@ tenants or signing keys. Shown by `db/tests/catalog.rs`
 (`definer_functions_are_not_executable_by_public`,
 `a_temporary_table_does_not_deceive_a_definer_function`,
 `the_app_role_cannot_read_users_directly`). The list above follows from these
-grants; no test plays such an attack through. The API refuses to start as a role
+grants; no test plays such an attack through. The direct access matters more than
+a forged session, since it includes changes that the session cannot make; what
+the session adds is read access that can outlast the injection. The API refuses to start as a role
 that row-level security would not bind (`api/tests/startup.rs`:
 `the_api_refuses_the_owner_database_role`).
 
@@ -175,9 +180,11 @@ and the SHA-256 of session tokens, which is not a cookie
 **Whoever has a session cookie** can read what the user can read, for up to 12
 hours. To change anything they also need the CSRF token, which cannot be made
 from the cookie (`csrf.rs`: `with_a_malformed_token_it_is_refused`). **Whoever
-sees the traffic gets both, and the password**: there is no TLS. Logout ends the
-session (`logging_out_ends_the_session`), as does suspending the tenant
-(`a_session_ends_when_its_tenant_is_suspended`).
+sees the traffic gets both, and the password**: there is no TLS. Logout deletes
+the session (`logging_out_ends_the_session`), and so does removing the
+membership. **Suspending the tenant does not:** its sessions are refused while it
+is suspended (`a_session_ends_when_its_tenant_is_suspended`) and work again on
+reactivation until they expire, a stolen cookie included.
 
 **Whoever has the session key** can compute CSRF tokens; it opens no session.
 Changing it does not end sessions.
@@ -190,7 +197,8 @@ requests that the test makes.
 ## The enrollment token
 
 **Whoever has a usable token** can enroll hosts of their own into that one
-tenant, up to the uses left, until it expires or is revoked. For each they get
+tenant, up to the uses left, until it expires or is revoked. Suspending the
+tenant refuses the token only while it is suspended. For each host they get
 the host and tenant IDs and the tenant's public signing key, and the host can
 check in. The token opens nothing else: no user route, no other host.
 
@@ -261,7 +269,9 @@ so check a suspect host directly.
 
 **Recovery.** Revoke the host; its requests are then rejected (rule 6;
 `api/tests/agent_requests.rs`: `a_revoked_host_fails`). Clean or rebuild it,
-then enroll it again with a new token and key (rules 1 to 3).
+then enroll it again with a new token and key (rules 1 to 3). Suspending the
+tenant is no substitute: its hosts are refused only while it is suspended, and
+pass again on reactivation.
 
 ## Compromised API server
 
@@ -372,13 +382,13 @@ None of these is fixed. "No milestone" means that none is set.
 | Limit | Consequence | To be closed |
 |---|---|---|
 | The API and the dashboard are plain HTTP on the network, on `PUBLISH_ADDR` (`0.0.0.0` by default) | A password or session cookie used from another device crosses the network in clear. Browsers drop a `Secure` cookie from a plain-HTTP address other than localhost, so a dashboard login from another device will not work (no browser was tried, and there is no login page yet) | When TLS exists; the owner has not decided |
-| The login limit per client address, behind Docker's published port. **Not measured** whether clients on the network keep their own address | If each keeps it, the limit works per device. If all share one, 30 bad logins from anyone block every login for 15 minutes | No milestone |
-| Five attempts against a known address, from anyone, block it | Its owner cannot log in for 15 minutes | By design |
+| The login limit per client address, behind Docker's published port. **Not measured** whether clients on the network keep their own address | If each keeps it, the limit works per device. If all share one, 30 bad logins from anyone block every login for up to 15 minutes, again in each window if repeated | No milestone |
+| Five attempts against a known e-mail address, from anyone, block it until the 15 minutes from the first are over | Its owner cannot log in for up to 15 minutes; someone who repeats five attempts as each window ends keeps the owner out indefinitely | By design |
 | No limit on simultaneous Argon2id checks (about 19 MiB each; the blocking pool allows 512 threads) | Many logins at once, from many clients, could exhaust memory | No milestone |
 | No time limit on a slow request body (login and agent routes) | Slow senders can hold connections open | No milestone |
 | The app role's password is part of an `ALTER ROLE` statement | A server with `log_statement` set to `ddl` or `all` logs it | No milestone |
 | The local owner of the database is a superuser | Row-level security does not bind it; a run with another owner was done by hand only | No milestone |
-| `login_throttle` rows and expired sessions are never removed, nor the old nonces of a host that sends nothing more | The tables grow | No milestone |
+| Stale `login_throttle` rows, expired sessions and the old nonces of a host that sends nothing more are never cleaned up | The tables grow | No milestone |
 | Revocation is not checked again inside an agent request's transaction | A request already past the host lookup can complete after the admin's revocation returned | Milestone 3 must, before agents claim jobs |
 | Each agent handler must call `VerifiedAgent::commit()`, and the compiler does not enforce it | A handler that omits it would answer without keeping its changes or the nonce | Milestone 3 must, before agents claim jobs |
 | An authentic agent request whose handler fails does not use up its nonce | The same request can be sent again within its window | By design |
@@ -387,7 +397,11 @@ None of these is fixed. "No milestone" means that none is set.
 | The owner of the agent's state directory is not checked, and the tenant's public key is kept there | The agent user can change that key; rule 4 wants a root-owned file written by an installer | No milestone |
 | The release build's `https_only` setting has no test of its own | The URL check refuses `http` first, and `just release-flags` runs the release binary against an `http` URL | No milestone |
 | Two `devtool seed` runs at the same moment on a new database | They can create two "Local development" tenants | No milestone |
-| No user management | See [compromised admin account](#compromised-admin-account) | No milestone |
+| Row-level security does not contain an SQL injection in the API | Such a flaw would reach any tenant whose ID it learns, within the app role's grants (see [tenant isolation](#tenant-isolation)) | No milestone |
+| The app role can undo a revocation of a host or token, delete used nonces and insert audit entries with any actor and time | Code that runs as that role can let a revoked host back in, let a captured request pass again and falsify the record | No milestone |
+| Failed and rate-limited logins and refused agent requests are not audited | Guessing and forged requests show only in the API's log | No milestone |
+| Suspending and then reactivating a tenant clears no session, enrollment token or host | Whatever was stolen and has not expired or been revoked works again on reactivation | No milestone |
+| No route or command disables a user, changes a password or ends another user's sessions | A compromised account is dealt with in the database as the owner (see [compromised admin account](#compromised-admin-account)) | No milestone |
 | No OpenAPI document (spec section 8) | Clients have the README only | No milestone |
 
 ## What local testing cannot show
@@ -398,4 +412,6 @@ closed. Milestone 8 will have to show that the `api` role is denied `kms:Sign`
 and that only `signer` is allowed. The spec has no check for bucket policies; we
 propose that the reviewer adds one.
 
-The API container has the emulator's credentials, as `worker` and `signer` do.
+The API container has the emulator's credentials file and endpoint, as `worker`
+and `signer` do (`dev/compose.yaml`), so locally the API process can call the
+emulator's KMS.

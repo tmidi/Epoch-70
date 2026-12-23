@@ -55,13 +55,14 @@ In `crates/api/tests/`:
 
 ## Consequences
 
-- Five attempts from anyone block an address's logins for 15 minutes, for its
-  owner too.
+- Five attempts from anyone block an e-mail address, for its owner too, for up
+  to 15 minutes: the window is fixed and starts at the first. Repeating them in
+  each window keeps the owner out indefinitely.
 - Behind Docker's published port the API may see one address for every client.
   Not measured ([threat model](../threat-model.md)).
 - The cookie is `Secure`, and the API has no TLS.
-- The only route that ends a session is its own logout. In the database, removing
-  the membership or suspending the tenant ends it too.
+- Only its own logout or removing the membership deletes a session. A suspended
+  tenant's are refused, and work again on reactivation until they expire.
 
 ## Rejected
 

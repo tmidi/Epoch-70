@@ -41,7 +41,8 @@ request.
   `limits_are_enforced`
 - `crates/api/tests/agent_requests.rs`: the `an_altered_` tests,
   `a_replayed_request_fails`, `a_request_301_seconds_old_fails`,
-  `a_revoked_host_fails`, `a_body_that_ends_after_the_window_is_too_late`
+  `a_revoked_host_fails`, `a_body_that_ends_after_the_window_is_too_late`,
+  `a_signed_checkin_succeeds_and_records_last_seen`
 - `crates/protocol/src/request.rs`: `the_high_s_twin_of_a_signature_is_refused`
 - `crates/agent/tests/transport.rs`:
   `only_the_apis_own_refusals_say_that_nothing_happened`

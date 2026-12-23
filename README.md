@@ -170,25 +170,25 @@ the session and the agent's private key among it, is in one new directory,
 
     # Log in. printf is part of bash, so the password is in no argument list.
     printf '{"email":"%s","password":"%s"}' "$DEV_ADMIN_EMAIL" "$DEV_ADMIN_PASSWORD" |
-        curl -sSf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
+        curl --noproxy '*' -sSf -D "$dir/headers" -o "$dir/session" -H 'Content-Type: application/json' \
             --data-binary @- "$api/api/v1/session"
     sed -n 's/^set-cookie: \([^;]*\).*/Cookie: \1/p' "$dir/headers" >"$dir/auth"
     sed -n 's/.*"csrf_token":"\([^"]*\)".*/X-CSRF-Token: \1/p' "$dir/session" >>"$dir/auth"
 
     # Create a token for one use and pipe it to the agent.
-    curl -sSf -H "@$dir/auth" -H 'Content-Type: application/json' --data '{}' \
+    curl --noproxy '*' -sSf -H "@$dir/auth" -H 'Content-Type: application/json' --data '{}' \
         "$api/api/v1/enrollment-tokens" |
         sed -n 's/.*"token":"\([^"]*\)".*/\1/p' |
         cargo run --locked -p patchfleet-agent -- enroll --allow-insecure-http \
             --server "$api" --state-dir "$dir/agent"
 
-    curl -sSf -H "@$dir/auth" "$api/api/v1/audit-log?limit=5"
+    curl --noproxy '*' -sSf -H "@$dir/auth" "$api/api/v1/audit-log?limit=5"
     echo
 
     host=$(sed -n 's/.*"host_id":"\([^"]*\)".*/\1/p' "$dir/agent/host.json")
-    curl -sSf -o /dev/null -w 'revoke: %{http_code}\n' -X POST -H "@$dir/auth" \
+    curl --noproxy '*' -sSf -o /dev/null -w 'revoke: %{http_code}\n' -X POST -H "@$dir/auth" \
         "$api/api/v1/hosts/$host/revoke"
-    curl -sSf -o /dev/null -w 'logout: %{http_code}\n' -X DELETE -H "@$dir/auth" \
+    curl --noproxy '*' -sSf -o /dev/null -w 'logout: %{http_code}\n' -X DELETE -H "@$dir/auth" \
         "$api/api/v1/session"
 )
 ```
@@ -199,7 +199,12 @@ sends the cookie back from a cookie jar to `127.0.0.1` and `localhost` over plai
 HTTP; the example passes it in a header file, which does not depend on that. A
 browser is expected to keep it only from `localhost` or a loopback address, not
 from the machine's network address; no browser was tried. Five login attempts
-with a wrong password block the address for 15 minutes.
+with a wrong password block the e-mail address for up to 15 minutes.
+
+If a step fails after the enrollment, the host stays active and the clean-up has
+deleted its key: revoke it, with the ID from the agent's `enrolled:` line or the
+`host.enrolled` entry of the audit log. A failure after the login leaves a
+session that is valid until it expires.
 
 ### Enrolling a local agent
 
@@ -220,7 +225,7 @@ has no command to check in yet.
 ### Identity settings
 
 `just up` writes what is needed to `dev/local.env` ([First run](#first-run)).
-`compose.yaml` gives the `api` container these:
+`dev/compose.yaml` gives the `api` container these:
 
 | Setting | Meaning |
 |---|---|

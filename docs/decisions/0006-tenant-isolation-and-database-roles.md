@@ -58,7 +58,9 @@ That the pool is private has no test: it is a `pub(crate)` field.
   ([threat model](../threat-model.md)).
 - The local owner is a superuser. A run with an owner that is not was done by
   hand only; no test repeats it.
-- A new table needs a policy, grants and a fixture before the tests pass.
+- A new tenant table needs forced row-level security, the policy and a fixture
+  before the tests pass; any other new table must be listed as global. A new
+  grant must be added to the exact list. A table without grants fails no test.
 
 ## Rejected
 
