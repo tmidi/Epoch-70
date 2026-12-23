@@ -4,8 +4,26 @@
 // `allow-unwrap-in-tests` does not reach helper functions.
 #![allow(clippy::unwrap_used)]
 
-use patchfleet_agent::transport::Url;
-use patchfleet_agent::transport::{TransportError, check_server_url};
+use std::fs;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, ready};
+
+use p256::ecdsa::SigningKey;
+use patchfleet_agent::enroll::{EnrollError, HostIdentity, enroll};
+use patchfleet_agent::state::StateDir;
+use patchfleet_agent::transport::{TransportError, Url, check_server_url};
+use patchfleet_protocol::encoding::b64url_encode;
+use patchfleet_protocol::enroll::OsInfo;
+use patchfleet_protocol::public_key_to_sec1;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::crypto::aws_lc_rs;
+use tokio_rustls::rustls::pki_types::PrivateKeyDer;
+use uuid::Uuid;
 
 /// The check without the debug setting, in either kind of build.
 fn check(url: &str) -> Result<Url, TransportError> {
@@ -89,50 +107,285 @@ fn a_url_with_a_user_a_query_or_a_fragment_is_refused() {
     }
 }
 
+const TOKEN: &str = "pfe_a-token-that-must-not-show";
+const HOST: Uuid = Uuid::from_u128(0x0190163d_8694_739b_aea5_966c26f8ad91);
+
+/// A request as it arrived.
+#[derive(Clone)]
+struct Received {
+    /// The method, and the target as written in the request line.
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Received {
+    fn header(&self, name: &str) -> &str {
+        let mut values = self.headers.iter().filter(|(found, _)| found == name);
+        let value = &values.next().unwrap().1;
+        assert!(values.next().is_none(), "{name} is repeated");
+        value
+    }
+}
+
+fn answer(status: &str, extra: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\n{extra}content-type: application/json\r\n\
+         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn enrolled_with(public_key: &str) -> String {
+    let body = format!(
+        r#"{{"host_id":"{HOST}","tenant_id":"{HOST}","server_time":0,
+        "job_signing_key":{{"id":"{HOST}","public_key":"{public_key}"}}}}"#
+    );
+    answer("201 Created", "", &body)
+}
+
+fn enrolled() -> String {
+    let key = SigningKey::from_slice(&[7; 32]).unwrap();
+    enrolled_with(&b64url_encode(&public_key_to_sec1(key.verifying_key())))
+}
+
+/// A state directory that does not exist yet, removed at the end.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        Scratch(std::env::temp_dir().join(format!("patchfleet-agent-{}", Uuid::new_v4())))
+    }
+
+    fn state(&self) -> StateDir {
+        StateDir::new(&self.0)
+    }
+
+    fn is_empty(&self) -> bool {
+        fs::read_dir(&self.0).unwrap().next().is_none()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn identity() -> HostIdentity {
+    HostIdentity {
+        hostname: "web-01".to_owned(),
+        os: OsInfo {
+            id: "debian".to_owned(),
+            version_id: "13".to_owned(),
+        },
+        architecture: "x86_64".to_owned(),
+    }
+}
+
+/// The error of an enrollment with `server`. Fails if anything was kept, or
+/// if the error shows the token or what the server wrote.
+async fn failed_enrollment(server: &Url) -> EnrollError {
+    let scratch = Scratch::new();
+    let error = enroll(server, TOKEN, &scratch.state(), identity())
+        .await
+        .unwrap_err();
+    assert!(scratch.is_empty(), "{error}: something was kept");
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("must-not-show"), "{text}");
+        assert!(!text.contains("SERVER-TEXT"), "{text}");
+        assert!(!text.contains('\n'), "{text}");
+    }
+    error
+}
+
+/// `None` until the whole request is there.
+fn parse(bytes: &[u8]) -> Option<Received> {
+    let end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next().unwrap().split(' ');
+    let method = request_line.next().unwrap().to_owned();
+    let target = request_line.next().unwrap().to_owned();
+    let headers: Vec<_> = lines
+        .map(|line| line.split_once(": ").unwrap())
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+        .collect();
+    let length: usize = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")?
+        .1
+        .parse()
+        .unwrap();
+    let body = bytes[end + 4..].to_vec();
+    (body.len() >= length).then_some(Received {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+/// A TCP connection that keeps every byte it reads.
+struct Tee {
+    stream: TcpStream,
+    read: Arc<Mutex<Vec<u8>>>,
+}
+
+impl AsyncRead for Tee {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buffer.filled().len();
+        ready!(Pin::new(&mut self.stream).poll_read(context, buffer))?;
+        let new = &buffer.filled()[before..];
+        self.read.lock().unwrap().extend_from_slice(new);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Tee {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(context, bytes)
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(context)
+    }
+}
+
+/// Nothing of an enrollment request is in `bytes`.
+#[track_caller]
+fn assert_holds_no_request(bytes: &[u8]) {
+    for text in [
+        "must-not-show",
+        "POST",
+        "agent/v1",
+        "web-01",
+        "protocol_version",
+    ] {
+        let found = bytes
+            .windows(text.len())
+            .any(|window| window == text.as_bytes());
+        assert!(!found, "{text} was received");
+    }
+}
+
+#[tokio::test]
+async fn https_to_a_plain_listener_sends_only_a_tls_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = check(&format!("https://{address}")).unwrap();
+    let listening = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        // The whole first record: its header holds its length.
+        while received.len() < 5
+            || received.len() < 5 + usize::from(u16::from_be_bytes([received[3], received[4]]))
+        {
+            assert!(stream.read_buf(&mut received).await.unwrap() > 0);
+        }
+        // What a server without TLS says, then whatever else the client sends.
+        // It may hang up first: what it sent until then is what counts.
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        let _ = stream.shutdown().await;
+        let _ = stream.read_to_end(&mut received).await;
+        received
+    });
+
+    let error = failed_enrollment(&server).await;
+
+    let received = listening.await.unwrap();
+    // A TLS handshake record.
+    assert_eq!(received[0], 0x16);
+    assert_holds_no_request(&received);
+    assert!(matches!(error, EnrollError::NotSent(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn an_untrusted_certificate_is_refused() {
+    // Signed by its own key, which no trust store holds.
+    let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = check(&format!("https://{address}")).unwrap();
+    let raw = Arc::new(Mutex::new(Vec::new()));
+    let read = raw.clone();
+    let listening = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let tee = Tee { stream, read };
+        // What arrives inside TLS. A client that goes on is answered like any
+        // other, so that only its check of the certificate can stop it.
+        let mut request = Vec::new();
+        if let Ok(mut stream) = TlsAcceptor::from(Arc::new(config)).accept(tee).await {
+            while parse(&request).is_none() {
+                if stream.read_buf(&mut request).await.unwrap_or(0) == 0 {
+                    return request;
+                }
+            }
+            stream.write_all(enrolled().as_bytes()).await.unwrap();
+            let _ = stream.shutdown().await;
+        }
+        request
+    });
+    let scratch = Scratch::new();
+
+    let result = enroll(&server, TOKEN, &scratch.state(), identity()).await;
+
+    let request = listening.await.unwrap();
+    assert!(
+        request.is_empty(),
+        "the server read an HTTP request of {} bytes",
+        request.len()
+    );
+    let raw = raw.lock().unwrap();
+    assert_eq!(raw[0], 0x16);
+    assert_holds_no_request(&raw);
+    let error = result.unwrap_err();
+    assert!(matches!(error, EnrollError::NotSent(_)), "{error:?}");
+    assert!(error.to_string().contains("certificate"), "{error}");
+    assert!(!error.to_string().contains("must-not-show"), "{error}");
+    assert!(scratch.is_empty(), "something was kept");
+}
+
 /// What the agent sends and how it takes the answer, over plain HTTP to a
 /// listener: only a debug build can.
 #[cfg(debug_assertions)]
 mod exchange {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-
-    use p256::ecdsa::SigningKey;
     use patchfleet_agent::client::{AgentClient, ClientError, Refusal};
-    use patchfleet_agent::enroll::{EnrollError, HostIdentity, enroll};
-    use patchfleet_agent::state::StateDir;
-    use patchfleet_agent::transport::{Url, check_server_url};
-    use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
-    use patchfleet_protocol::enroll::{EnrollRequest, OsInfo};
+    use patchfleet_protocol::encoding::b64url_decode;
+    use patchfleet_protocol::enroll::EnrollRequest;
     use patchfleet_protocol::{
         Context, HEADER_HOST, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, SignedParts,
-        public_key_from_sec1, public_key_to_sec1, verify,
+        public_key_from_sec1, verify,
     };
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpSocket};
-    use uuid::Uuid;
+    use tokio::net::TcpSocket;
 
-    const TOKEN: &str = "pfe_a-token-that-must-not-show";
-    const HOST: Uuid = Uuid::from_u128(0x0190163d_8694_739b_aea5_966c26f8ad91);
-
-    /// A request as it arrived.
-    #[derive(Clone)]
-    struct Received {
-        /// The method, and the target as written in the request line.
-        method: String,
-        target: String,
-        headers: Vec<(String, String)>,
-        body: Vec<u8>,
-    }
-
-    impl Received {
-        fn header(&self, name: &str) -> &str {
-            let mut values = self.headers.iter().filter(|(found, _)| found == name);
-            let value = &values.next().unwrap().1;
-            assert!(values.next().is_none(), "{name} is repeated");
-            value
-        }
-    }
+    use super::*;
 
     /// A listener that answers the requests it gets with `answers`, one each, and
     /// closes without answering when there are none left.
@@ -177,107 +430,9 @@ mod exchange {
         }
     }
 
-    /// `None` until the whole request is there.
-    fn parse(bytes: &[u8]) -> Option<Received> {
-        let end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
-        let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
-        let mut lines = head.split("\r\n");
-        let mut request_line = lines.next().unwrap().split(' ');
-        let method = request_line.next().unwrap().to_owned();
-        let target = request_line.next().unwrap().to_owned();
-        let headers: Vec<_> = lines
-            .map(|line| line.split_once(": ").unwrap())
-            .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
-            .collect();
-        let length: usize = headers
-            .iter()
-            .find(|(name, _)| name == "content-length")?
-            .1
-            .parse()
-            .unwrap();
-        let body = bytes[end + 4..].to_vec();
-        (body.len() >= length).then_some(Received {
-            method,
-            target,
-            headers,
-            body,
-        })
-    }
-
-    fn answer(status: &str, extra: &str, body: &str) -> String {
-        format!(
-            "HTTP/1.1 {status}\r\n{extra}content-type: application/json\r\n\
-             content-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        )
-    }
-
     fn refusal(status: &str, code: &str) -> String {
         let body = format!(r#"{{"error":{{"code":"{code}","message":"SERVER-TEXT"}}}}"#);
         answer(status, "", &body)
-    }
-
-    fn enrolled_with(public_key: &str) -> String {
-        let body = format!(
-            r#"{{"host_id":"{HOST}","tenant_id":"{HOST}","server_time":0,
-            "job_signing_key":{{"id":"{HOST}","public_key":"{public_key}"}}}}"#
-        );
-        answer("201 Created", "", &body)
-    }
-
-    fn enrolled() -> String {
-        let key = SigningKey::from_slice(&[7; 32]).unwrap();
-        enrolled_with(&b64url_encode(&public_key_to_sec1(key.verifying_key())))
-    }
-
-    /// A state directory that does not exist yet, removed at the end.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new() -> Self {
-            Scratch(std::env::temp_dir().join(format!("patchfleet-agent-{}", Uuid::new_v4())))
-        }
-
-        fn state(&self) -> StateDir {
-            StateDir::new(&self.0)
-        }
-
-        fn is_empty(&self) -> bool {
-            fs::read_dir(&self.0).unwrap().next().is_none()
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn identity() -> HostIdentity {
-        HostIdentity {
-            hostname: "web-01".to_owned(),
-            os: OsInfo {
-                id: "debian".to_owned(),
-                version_id: "13".to_owned(),
-            },
-            architecture: "x86_64".to_owned(),
-        }
-    }
-
-    /// The error of an enrollment with `server`. Fails if anything was kept, or
-    /// if the error shows the token or what the server wrote.
-    async fn failed_enrollment(server: &Url) -> EnrollError {
-        let scratch = Scratch::new();
-        let error = enroll(server, TOKEN, &scratch.state(), identity())
-            .await
-            .unwrap_err();
-        assert!(scratch.is_empty(), "{error}: something was kept");
-        for text in [error.to_string(), format!("{error:?}")] {
-            assert!(!text.contains("must-not-show"), "{text}");
-            assert!(!text.contains("SERVER-TEXT"), "{text}");
-            assert!(!text.contains('\n'), "{text}");
-        }
-        error
     }
 
     #[tokio::test]

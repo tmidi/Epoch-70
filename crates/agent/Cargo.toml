@@ -25,6 +25,9 @@ uuid = { workspace = true, features = ["serde", "std"] }
 axum = { workspace = true, features = ["json"] }
 patchfleet-api = { path = "../api" }
 patchfleet-db = { workspace = true, features = ["testing"] }
+rcgen.workspace = true
+rustls.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync"] }
+tokio-rustls.workspace = true
 uuid = { workspace = true, features = ["v4"] }

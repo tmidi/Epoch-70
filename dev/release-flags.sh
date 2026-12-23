@@ -38,4 +38,15 @@ case "$status $output" in
     *) fail "the release binary does not refuse --allow-insecure-http as an unknown option (exit $status)" ;;
 esac
 
+# And an http server is refused. The URL is checked before any token is read, so
+# standard input is empty; nothing is contacted or written.
+directory=$(mktemp -d "${TMPDIR:-/tmp}/patchfleet-release-flags.XXXXXX") ||
+    fail "cannot make a temporary directory"
+trap 'rm -rf "$directory"' EXIT
+status=0
+output=$("$binary" enroll --server http://127.0.0.1:1 --state-dir "$directory/state" </dev/null 2>&1) || status=$?
+[ "$status $output" = "2 the server URL must use https" ] ||
+    fail "the release binary does not refuse an http server URL (exit $status)"
+[ ! -e "$directory/state" ] || fail "the release binary made a state directory for an http server URL"
+
 echo "just release-flags: the release binary has no insecure HTTP option"
