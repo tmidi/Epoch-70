@@ -1,16 +1,18 @@
 //! The session cookie, and the extractor for the routes behind a login.
 
+use std::marker::PhantomData;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, header};
-use patchfleet_db::{Role, SessionId, TenantId, UserId};
+use patchfleet_db::{SessionId, TenantId, UserId};
 use patchfleet_protocol::encoding::{b64url_decode, b64url_encode};
 use rand::TryRng;
 use rand::rngs::SysRng;
 use sha2::{Digest, Sha256};
 use time::Duration;
 
-use crate::authz::{Permission, RolePermissions};
+use crate::authz::{Requirement, RolePermissions};
 use crate::{ApiError, AppState, csrf};
 
 pub(crate) const LIFETIME: Duration = Duration::hours(12);
@@ -68,30 +70,26 @@ fn token_hash(headers: &HeaderMap) -> Option<[u8; 32]> {
     Some(Sha256::digest(token).into())
 }
 
-/// Who sends the request. As an argument of a handler it refuses requests without
-/// a valid session, and unsafe methods without the session's CSRF token.
+/// Who sends the request. A handler gets it from [`Authorized`] only.
 #[derive(Clone, Copy, Debug)]
-pub struct CurrentSession {
+pub(crate) struct CurrentSession {
     pub session_id: SessionId,
     pub tenant_id: TenantId,
     pub user_id: UserId,
-    /// The role now, not at login.
-    pub role: Role,
 }
 
-impl CurrentSession {
-    /// Call it before anything else in the handler, and take the other extractors
-    /// that can fail as a `Result`: then who may not do something learns no more.
-    pub fn require(&self, permission: Permission) -> Result<(), ApiError> {
-        if self.role.allows(permission) {
-            Ok(())
-        } else {
-            Err(ApiError::Forbidden)
-        }
-    }
+/// The session of a request that may do what `P` stands for. As an argument of a
+/// handler it refuses requests without a valid session, unsafe methods without the
+/// session's CSRF token, and roles without the permission.
+///
+/// Put it before the arguments that read the path, the query or the body. They are
+/// extracted in order, so who may not do something learns no more.
+pub(crate) struct Authorized<P> {
+    pub session: CurrentSession,
+    permission: PhantomData<P>,
 }
 
-impl FromRequestParts<AppState> for CurrentSession {
+impl<P: Requirement> FromRequestParts<AppState> for Authorized<P> {
     type Rejection = ApiError;
 
     async fn from_request_parts(
@@ -107,11 +105,17 @@ impl FromRequestParts<AppState> for CurrentSession {
         if !parts.method.is_safe() {
             csrf::check(&parts.headers, &state.session_key, &hash)?;
         }
-        Ok(CurrentSession {
-            session_id: session.session_id,
-            tenant_id: session.tenant_id,
-            user_id: session.user_id,
-            role: session.role,
+        // The role now, not at login.
+        if !session.role.allows(P::PERMISSION) {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(Authorized {
+            session: CurrentSession {
+                session_id: session.session_id,
+                tenant_id: session.tenant_id,
+                user_id: session.user_id,
+            },
+            permission: PhantomData,
         })
     }
 }

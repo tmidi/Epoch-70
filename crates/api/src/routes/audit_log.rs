@@ -9,9 +9,10 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::authz::Permission;
+use crate::authz::ReadAuditLog;
 use crate::pagination::{List, Pagination};
-use crate::{ApiError, AppState, CurrentSession};
+use crate::session::Authorized;
+use crate::{ApiError, AppState};
 
 #[derive(Serialize)]
 struct Item {
@@ -66,11 +67,9 @@ impl From<AuditRow> for Item {
 
 pub(super) async fn list(
     State(state): State<AppState>,
-    session: CurrentSession,
-    page: Result<Pagination, ApiError>,
+    Authorized { session, .. }: Authorized<ReadAuditLog>,
+    Pagination(page): Pagination,
 ) -> Result<impl IntoResponse, ApiError> {
-    session.require(Permission::ReadAuditLog)?;
-    let Pagination(page) = page?;
     let mut tx = state.db.begin(session.tenant_id).await?;
     let rows = audit::list(&mut tx, page).await?;
     tx.commit().await?;

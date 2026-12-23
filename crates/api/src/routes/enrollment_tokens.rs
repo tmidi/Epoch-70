@@ -12,10 +12,10 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 
 use super::JsonBody;
-use crate::authz::Permission;
+use crate::authz::ManageEnrollmentTokens;
 use crate::pagination::{List, Pagination};
-use crate::session::random_bytes;
-use crate::{ApiError, AppState, CurrentSession};
+use crate::session::{Authorized, random_bytes};
+use crate::{ApiError, AppState};
 
 const PREFIX: &str = "pfe_";
 const DEFAULT_MAX_USES: u32 = 1;
@@ -71,11 +71,9 @@ impl From<TokenRow> for Item {
 
 pub(super) async fn create(
     State(state): State<AppState>,
-    session: CurrentSession,
-    body: Result<JsonBody<NewToken>, ApiError>,
+    Authorized { session, .. }: Authorized<ManageEnrollmentTokens>,
+    JsonBody(body): JsonBody<NewToken>,
 ) -> Result<impl IntoResponse, ApiError> {
-    session.require(Permission::ManageEnrollmentTokens)?;
-    let JsonBody(body) = body?;
     let max_uses = body.max_uses.unwrap_or(DEFAULT_MAX_USES);
     if !(1..=MOST_USES).contains(&max_uses) {
         return Err(ApiError::InvalidRequest(
@@ -108,11 +106,9 @@ pub(super) async fn create(
 
 pub(super) async fn list(
     State(state): State<AppState>,
-    session: CurrentSession,
-    page: Result<Pagination, ApiError>,
+    Authorized { session, .. }: Authorized<ManageEnrollmentTokens>,
+    Pagination(page): Pagination,
 ) -> Result<impl IntoResponse, ApiError> {
-    session.require(Permission::ManageEnrollmentTokens)?;
-    let Pagination(page) = page?;
     let mut tx = state.db.begin(session.tenant_id).await?;
     let rows = tokens::list(&mut tx, page).await?;
     tx.commit().await?;
@@ -121,10 +117,9 @@ pub(super) async fn list(
 
 pub(super) async fn revoke(
     State(state): State<AppState>,
-    session: CurrentSession,
+    Authorized { session, .. }: Authorized<ManageEnrollmentTokens>,
     id: Result<Path<TokenId>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
-    session.require(Permission::ManageEnrollmentTokens)?;
     let Path(id) = id.map_err(|_| ApiError::NotFound)?;
     let mut tx = state.db.begin(session.tenant_id).await?;
     let outcome = tokens::revoke(&mut tx, Actor::User(session.user_id), id).await?;

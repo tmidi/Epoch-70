@@ -14,7 +14,9 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use super::JsonBody;
-use crate::{ApiError, AppState, CurrentSession, csrf, password, session};
+use crate::authz::Member;
+use crate::session::Authorized;
+use crate::{ApiError, AppState, csrf, password, session};
 
 const WINDOW: Duration = Duration::from_secs(15 * 60);
 /// Failed logins within the window, for one e-mail address and from one client.
@@ -144,7 +146,7 @@ fn choose_tenant(
 
 pub(super) async fn log_out(
     State(state): State<AppState>,
-    session: CurrentSession,
+    Authorized { session, .. }: Authorized<Member>,
 ) -> Result<impl IntoResponse, ApiError> {
     let mut tx = state.db.begin(session.tenant_id).await?;
     sessions::delete(&mut tx, session.session_id, Actor::User(session.user_id)).await?;

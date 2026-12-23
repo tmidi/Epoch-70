@@ -33,8 +33,12 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// What the dashboard uses. Every handler but the login takes a
-/// [`CurrentSession`](crate::CurrentSession).
+/// What the dashboard uses. A new route names its permission in the type of its
+/// handler's first argument after `State`, such as
+/// `Authorized { session, .. }: Authorized<ReadAuditLog>`: there is no other way to
+/// the session. The permissions and the types for them are in `authz`. Then add the
+/// route to the tables in `tests/roles.rs` and, if it changes something,
+/// `tests/csrf.rs`.
 fn user_routes() -> Router<AppState> {
     Router::new()
         .route("/session", post(session::log_in).delete(session::log_out))

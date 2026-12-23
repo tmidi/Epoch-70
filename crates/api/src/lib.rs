@@ -11,5 +11,4 @@ mod state;
 
 pub use error::ApiError;
 pub use routes::router;
-pub use session::CurrentSession;
 pub use state::AppState;
